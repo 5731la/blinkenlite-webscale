@@ -5,15 +5,16 @@
 // shows nothing until the real module lands.
 //
 // Contract with the page:
-//   parse(code)               → "parsed" {code} + null "parseError", or a
-//                               "parseError" message on failure. The returned
-//                               ParseResult carries the same outcome for the
-//                               caller inside the worker.
-//   renderControl{running}    → start/stop the frame loop. While running, each
-//                               tick executes ONE frame via renderFrame() and
-//                               posts "draw" with the RGBA pixels. frameCount
-//                               counts executed frames since the last parse so
-//                               consumers can tell freshness apart.
+//   parse(code)             → returns ParseResult {parseError, parsed} for
+//                             direct callers; across the message boundary it
+//                             posts "parsed" on success or "parseError" on
+//                             failure (postMessage cannot carry return values).
+//   renderControl{running}  → start/stop the frame loop. While running each
+//                             tick invokes renderFrame() once and posts "draw"
+//                             carrying the RGBA pixels, the grid dims they map,
+//                             and frame_count (frames executed since the last
+//                             parse). The page coalesces draws into its own rAF
+//                             pump and pauses the loop on window blur/focus.
 
 import {
   PageToWorkerMessage,
@@ -44,6 +45,10 @@ let anarchy: AnarchyModule | null = null;
 
 async function start() {
   try {
+    // Runtime-selected module URL: the wasm pkg is copied into public/wasm at
+    // build time and fetched at runtime from wherever the site is served. A
+    // static import would inline it into the bundle and fail outright when
+    // the file has not been built yet.
     const mod = await import(/* @vite-ignore */ WASM_PKG_URL);
     anarchy = mod as unknown as AnarchyModule;
     await anarchy.init();
@@ -57,63 +62,81 @@ async function start() {
   sendMessage({ type: "parsed", code: "" });
 }
 
-// Preview grid dimensions. Patterns are authored in W-column 2D space and the
-// composed program (see compose.go / compose.ts) has ALREADY applied the mode
-// transform when this worker sees the code, so executing over the plain W×H
-// grid reproduces device output for every mode — no second transform here.
-// H covers the full 1032-LED strip: H = ceil(STRIP_WIDTH / W).
+// Preview grid defaults to the W-column authoring space; H covers the full
+// 1032-LED strip: H = ceil(STRIP_WIDTH / W). Patterns are authored in this
+// x/y space and the composed program has ALREADY applied the mode transform,
+// so executing here needs no second coordinate mapping.
 const DEFAULT_HEIGHT = Math.ceil(STRIP_WIDTH / DEFAULT_GRID_WIDTH);
 
 // Frame state: `timeBase` anchors elapsed-time computation (matches reference
 // worker.ts: Date.now() - time), `frameCount` counts executed frames since
-// the last parse.
+// the last parse so consumers can tell freshness apart.
 let timeBase = Date.now();
 let random = Math.random();
 let frameCount = 0;
 let running = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 
-// Frame period ~33 ms (~30 fps), matching the reference app's interval-driven
-// loop. The page-side rAF coalescing drops surplus frames anyway.
+// ~30 fps, matching the reference app's interval-driven loop. The page-side
+// rAF coalescing drops surplus draws anyway.
 const FRAME_INTERVAL_MS = 1000 / 30;
 
-// Reused frame buffer (no per-frame allocation). Sized once for the default
-// grid; oversized inputs clamp rather than reallocating mid-flight.
-const imageBuffer = new Uint8Array(DEFAULT_GRID_WIDTH * DEFAULT_HEIGHT * 4);
+// Reused frame buffer (no per-frame allocation). Grows on demand; oversized
+// grids keep their own capacity instead of reallocating every frame.
+let imageBuffer = new Uint8Array(DEFAULT_GRID_WIDTH * DEFAULT_HEIGHT * 4);
 
-// Execute ONE frame: run the program over the grid and post the RGBA pixels.
-// This is the worker-side "renderFrame": the page decides WHEN it fires via
-// renderControl and coalesces draws into its own requestAnimationFrame pump.
-function renderFrame(width: number, height: number) {
-  if (!anarchy) return;
+function ensureBuffer(bytes: number): Uint8Array {
+  if (bytes > imageBuffer.byteLength) {
+    imageBuffer = new Uint8Array(bytes);
+  }
+  return imageBuffer.subarray(0, bytes);
+}
+
+// Execute ONE frame: evaluate the current program over a width×height grid.
+// This is the renderFrame primitive of the protocol — the interval loop below
+// invokes it, direct callers may invoke it too. Returns the independent RGBA
+// copy plus the running frame counter, or null on runtime error.
+function renderFrame(width: number, height: number): { pixels: Uint8Array; frameCount: number } | null {
+  if (!anarchy) return null;
   const size = width * height * 4;
-  const image = size <= imageBuffer.byteLength ? imageBuffer.subarray(0, size) : new Uint8Array(size);
+  const image = ensureBuffer(size);
   try {
     anarchy.execute(image, width, height, Date.now() - timeBase, random);
   } catch (err) {
     if (err && typeof err === "object" && (err as WebError).error_type) {
       sendMessage({ type: "runtimeError", error: err as WebError });
     }
-    return;
+    return null;
   }
   frameCount += 1;
-  sendMessage({
-    type: "draw",
-    data: image.slice().buffer,
-  });
+  // Copy out: the caller must not observe the reused buffer being clobbered
+  // by the next frame. slice() gives an independent copy cheaply.
+  return { pixels: image.slice(), frameCount };
 }
 
-// How many frames the current parse produced. Reset on every successful parse;
-// exposed through the draw protocol implicitly (monotonic while running).
+// Current preview grid; retargetable when the grid-width control changes.
+let gridWidth = DEFAULT_GRID_WIDTH;
+let gridHeight = DEFAULT_HEIGHT;
+
+
+// How many frames have been executed since the last successful parse.
 export function getFrameCount(): number {
   return frameCount;
 }
 
-function run(width: number, height: number) {
+function run() {
   if (timer !== null) return;
   timer = setInterval(() => {
     if (!running || !anarchy) return;
-    renderFrame(width, height);
+    const result = renderFrame(gridWidth, gridHeight);
+    if (!result) return;
+    sendMessage({
+      type: "draw",
+      data: result.pixels.buffer as ArrayBuffer,
+      width: gridWidth,
+      height: gridHeight,
+      frame_count: result.frameCount,
+    });
   }, FRAME_INTERVAL_MS);
 }
 
@@ -123,17 +146,6 @@ function stopLoop() {
     timer = null;
   }
   running = false;
-}
-
-// Current preview grid; retargetable so mode/grid-width changes resize the
-// canvas without tearing down the module.
-let gridWidth = DEFAULT_GRID_WIDTH;
-let gridHeight = DEFAULT_HEIGHT;
-
-function setGridSize(w: number, h: number) {
-  if (w <= 0 || h <= 0 || (w === gridWidth && h === gridHeight)) return;
-  gridWidth = w;
-  gridHeight = h;
 }
 
 function parse(code: string): ParseResult {
@@ -170,7 +182,7 @@ self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
       // kicks run() in start()).
       if (result.parsed && anarchy && !running) {
         running = true;
-        run(gridWidth, gridHeight);
+        run();
       }
       break;
     }
@@ -178,7 +190,7 @@ self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
       if (data.running) {
         if (!running) {
           running = true;
-          run(gridWidth, gridHeight);
+          run();
         }
       } else {
         stopLoop();

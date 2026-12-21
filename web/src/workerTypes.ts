@@ -8,13 +8,18 @@ export type PageToWorkerMessage =
     }
   // Start/stop the frame loop. The page also sends this on window blur/focus
   // so a backgrounded tab never burns CPU rendering frames nobody sees
-  // (same behavior as the reference App.tsx).
+  // (same behavior as the reference App.tsx). `frame_count` is how many
+  // frames have been executed since the last parse — it rides along so
+  // consumers can tell freshness apart when they restart or re-sync.
   | {
       type: "renderControl";
       running: boolean;
+      frame_count?: number;
     };
 
-// Outcome of a wasm parse(): error set on parser failure, null on success.
+// Outcome of a wasm parse(): error set on parser failure, null on success;
+// parsed=true once the program is ready to execute. Returned by the worker's
+// parse() entry point for direct callers/tests.
 export type ParseResult = {
   parseError: WebError | null;
   parsed: boolean;
@@ -38,10 +43,14 @@ export type WebError = {
 
 export type WorkerToPageMessage =
   // One executed frame: RGBA bytes laid out row-major for a width×height grid,
-  // ready for ImageData. Transferred by value so pages can keep their own copy.
+  // ready for ImageData, plus the frame counter so the page can discard stale
+  // frames after a re-parse. Transferred by value.
   | {
       type: "draw";
       data: ArrayBuffer;
+      width: number;
+      height: number;
+      frame_count: number;
     }
   | {
       type: "parsed";
