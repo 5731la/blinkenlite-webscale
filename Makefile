@@ -1,4 +1,4 @@
-.PHONY: all build test lint vet image run-local web clean compose compose-dev compose-down vendor-refresh test-send
+.PHONY: all build test test-e2e lint vet image run-local web clean compose compose-dev compose-down vendor-refresh test-send
 
 GO      ?= go
 PORT    ?= 8080
@@ -17,6 +17,10 @@ test-integration:
 	@test -n "$$TEST_DB" || (echo "TEST_DB=1 required to run integration tests" && exit 1)
 	@test -n "$$DATABASE_URL" || (echo "DATABASE_URL must be set" && exit 1)
 	$(GO) test -tags integration -count=1 ./internal/db/
+
+# Full local gate: unit tests + e2e smoke (requires a running server on :$(PORT)).
+test-e2e:
+	bash scripts/e2e-smoke.sh
 
 vet:
 	$(GO) vet ./...
@@ -65,7 +69,7 @@ vendor-refresh:
 # Usage: DATABASE_URL=postgres://... DEVICE_ADDR=host:port make test-send
 CLI_PATH ?= /home/gido5731/blinkenlite/target/release/blinkenlite-cli
 DEVICE_ADDR ?= 192.168.100.176:1234
-test-send: build
+test-send: build test
 	@test -x $(CLI_PATH) || { echo "BLINKENLITE_CLI not found: $(CLI_PATH)" && exit 1; }
 	@test -n "$$DATABASE_URL" || { echo "DATABASE_URL must be set" && exit 1; }
 	@mkdir -p data/sends
