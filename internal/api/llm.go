@@ -75,6 +75,14 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Security-boundary refusal goes to the red error banner, not the script box.
+	if isRefusalResponse(result.Code) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"error": "I can only generate anarchy programs for LED strips. Please describe what you want your lights to do.",
+		})
+		return
+	}
+
 	// Record successful generation with full context for future recall / feedback analysis.
 	if s.store != nil {
 		histErr := db.RecordBuilderHistory(r.Context(), s.store.Pool(), db.BuilderHistoryEntry{
