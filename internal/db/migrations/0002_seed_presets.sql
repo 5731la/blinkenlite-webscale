@@ -17,9 +17,9 @@ $prog$
 phase = (time * 0.02 + ((x * 4 + y * 8) % 26)) % 26;
 bandA = (phase < 9) && (phase >= 0);
 bandB = (phase >= 9) && (phase < 17);
-r = 255 * bandA + (25 - phase) * 32 * bandB;
-g = phase * 32 * bandA + 255 * bandB + (phase - 17) * 32 * (1 - bandA - bandB);
-b = (phase - 9) * 32 * bandB + 255 * (1 - bandA - bandB);
+r = (255 * bandA + (25 - phase) * 32 * bandB) & 255;
+g = (phase * 32 * bandA + 255 * bandB + (phase - 17) * 32 * (1 - bandA - bandB)) & 255;
+b = ((phase - 9) * 32 * bandB + 255 * (1 - bandA - bandB)) & 255;
 $prog$)
 ON CONFLICT (slug) DO NOTHING;
 

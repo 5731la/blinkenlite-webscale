@@ -78,8 +78,8 @@ flame_y = cos(y * 0.08 + time * 0.015);
 core = flame_x * flame_y * 0.5 + 0.5;
 heat = core ** 1.5;
 pop = sin(time * 0.05 + x * 0.3) ** 8;
-r = 160 + heat * 80 + pop * 40;
-g = 80 + heat * 100 + pop * 20;
-b = 30 + heat * 40;
+r = 160 + heat * 60 + pop * 35; // max 255 when heat=1, pop=1
+g = 80 + heat * 100 + pop * 20;  // max 200, safe
+b = 30 + heat * 40;              // max 70, safe
 $prog$)
 ON CONFLICT (slug) DO NOTHING;
