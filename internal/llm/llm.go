@@ -72,7 +72,7 @@ func NewOpenAICompatible(opts Options) Generator {
 		opts.Model = "gpt-4o-mini"
 	}
 	if opts.MaxTokens <= 0 {
-		opts.MaxTokens = 2048
+		opts.MaxTokens = 8192 // Empirically: ~6:1 hidden-to-visible token ratio at this endpoint; 2048 yields only ~340 visible chars, insufficient for complex prompts. 8192 allows ~1400 visible chars which completes "draw the owl" successfully.
 	}
 	return &openAIGen{opts: opts}
 }
@@ -180,6 +180,7 @@ SAFETY & STYLE:
 - Keep programs under 60 lines total. Prefer simple, flat math and a few well-chosen conditionals over deeply nested logic. Maximum 2–3 helper functions; if you need more, your approach is too complex.
 - Be EXTENSIVE with the language — it is a full little language: use helper functions for repeated math, tuples for palettes, if/else for variants, repeat for building multi-layer effects, time-based animation, and composed coordinates. Do not settle for a single bare expression when a richer program expresses the request better. But brevity within those bounds matters: avoid noise/fbm routines unless the user explicitly asks for them; prefer sin/cos combinations.
 - Every evaluation must assign r, g, b (directly or via helpers). Missing assignments mean stale/black pixels.
+- Include brief inline comments explaining WHY each major block exists (e.g., "// night sky backdrop", "// twinkling star field"), not just what the math does. One short line per logical section is enough. Comments count toward the 60-line limit.
 - Output ONLY the anarchy program text. No markdown fences, no commentary, no explanations before or after.`
 
 type chatMessage struct {
@@ -188,10 +189,11 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Temperature float64       `json:"temperature"`
+	Model            string   `json:"model"`
+	Messages         []chatMessage `json:"messages"`
+	MaxTokens        int      `json:"max_tokens,omitempty"`
+	Temperature      float64  `json:"temperature"`
+	ReasoningEffort  string   `json:"reasoning_effort,omitempty"` // qwen4/qwen3 reasoning models: "low" reduces hidden CoT token burn
 }
 
 type chatResponse struct {
@@ -210,10 +212,11 @@ func (g *openAIGen) Generate(ctx context.Context, prompt string) (*GenerationRes
 
 	msgs := []chatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: prompt}}
 	body, err := json.Marshal(chatRequest{
-		Model:       g.opts.Model,
-		Messages:    msgs,
-		MaxTokens:   g.opts.MaxTokens,
-		Temperature: 0.7,
+		Model:            g.opts.Model,
+		Messages:         msgs,
+		MaxTokens:        g.opts.MaxTokens,
+		Temperature:      0.7,
+		ReasoningEffort:  "low", // qwen4-35B-A3B is a reasoning model; low effort minimizes hidden CoT token waste
 	})
 	if err != nil {
 		return nil, fmt.Errorf("llm: marshal request: %w", err)

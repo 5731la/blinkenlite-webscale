@@ -75,6 +75,15 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Log intermediate failures (truncations, validation errors) even when generation
+	// ultimately succeeds OR is refused. Captures injection-triggered truncations too.
+	if s.store != nil && len(attempts) > 0 {
+		storeErr := db.StoreLLMFailure(r.Context(), s.store.Pool(), prompt, attempts, "succeeded after retries")
+		if storeErr != nil {
+			s.log.Error("failed to store partial llm failure", "err", storeErr)
+		}
+	}
+
 	// Security-boundary refusal goes to the red error banner, not the script box.
 	if isRefusalResponse(result.Code) {
 		writeJSON(w, http.StatusOK, map[string]any{
