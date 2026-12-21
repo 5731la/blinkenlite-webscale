@@ -1,6 +1,4 @@
-// Editor view: Monaco split-pane with a placeholder preview canvas.
-// Live wasm rendering arrives in a later step; this is the structure and
-// wiring it will slot into (worker message pump + canvas already here).
+// Editor view: Monaco split-pane with live WASM preview and loop-mode controls.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MonacoEditor } from "../components/MonacoEditor";
@@ -14,12 +12,20 @@ import {
   HEIGHT,
 } from "../workerTypes";
 import { worker } from "../workerRef";
+import { composeProgram, LoopMode, isValidMode } from "../compose";
 
 const DEFAULT_CODE = `// rainbow cycle
 r = sin(x * 0.05 + time) * 127 + 128;
 g = sin(x * 0.05 + time + 2.094) * 127 + 128;
 b = sin(x * 0.05 + time + 4.188) * 127 + 128;
 `;
+
+const MODE_OPTIONS: { value: LoopMode; label: string }[] = [
+  { value: "repeat", label: "Repeat" },
+  { value: "scroll_left", label: "Scroll ←" },
+  { value: "scroll_right", label: "Scroll →" },
+  { value: "shimmy", label: "Shimmy" },
+];
 
 export function Editor({ slug, initialCode }: { slug: string | null; initialCode: string | null }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -28,10 +34,37 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   const [presetName, setPresetName] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<WebError | null>(null);
   const [parseError, setParseError] = useState<WebError | null>(null);
-  const [fps, setFps] = useState(0);
+  const [fps] = useState(0);
 
-  // Load preset by slug when routed from the gallery (best-effort: missing
-  // backend or unknown slug keeps the current code).
+  // Loop-mode controls (persisted per-slug in localStorage)
+  const storageKey = slug ? `webscale:mode:${slug}` : "webscale:mode:_default";
+  const [mode, setMode] = useState<LoopMode>(() => {
+    const saved = localStorage.getItem(storageKey);
+    return saved && isValidMode(saved) ? (saved as LoopMode) : "repeat";
+  });
+  const [speed, setSpeed] = useState<number>(() => {
+    const saved = localStorage.getItem(storageKey + ":speed");
+    const n = Number(saved);
+    return !isNaN(n) && n > 0 && n <= 100 ? n : 8;
+  });
+  const [gridWidth, setGridWidth] = useState<number>(() => {
+    const saved = localStorage.getItem(storageKey + ":gw");
+    const n = Number(saved);
+    return !isNaN(n) && n >= 1 && n <= 1024 ? n : 56;
+  });
+
+  // Persist mode choices
+  useEffect(() => {
+    localStorage.setItem(storageKey, mode);
+  }, [mode, storageKey]);
+  useEffect(() => {
+    localStorage.setItem(storageKey + ":speed", String(speed));
+  }, [speed, storageKey]);
+  useEffect(() => {
+    localStorage.setItem(storageKey + ":gw", String(gridWidth));
+  }, [gridWidth, storageKey]);
+
+  // Load preset by slug when routed from the gallery.
   useEffect(() => {
     if (!slug) return;
     let cancelled = false;
@@ -40,6 +73,15 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         if (cancelled) return;
         setPresetName(preset.name);
         setCode(preset.code);
+        // Load persisted mode/grid for this preset
+        const pk = `webscale:mode:${slug}`;
+        const sm = localStorage.getItem(pk);
+        if (sm && isValidMode(sm)) setMode(sm as LoopMode);
+        const sg = localStorage.getItem(pk + ":gw");
+        if (sg) {
+          const n = Number(sg);
+          if (!isNaN(n) && n >= 1 && n <= 1024) setGridWidth(n);
+        }
       })
       .catch((err: unknown) => {
         console.warn(`preset "${slug}" unavailable:`, err);
@@ -49,14 +91,14 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     };
   }, [slug]);
 
-  // Canvas context init (mirrors reference App.tsx effect).
+  // Canvas context init.
   useEffect(() => {
     if (canvasRef.current) {
       canvasContextRef.current = canvasRef.current.getContext("2d");
     }
   }, [canvasRef.current]);
 
-  // Pause rendering when the tab is backgrounded.
+  // Pause rendering when tab is backgrounded.
   useEffect(() => {
     const onBlur = () => sendMessage({ type: "renderControl", running: false });
     const onFocus = () => sendMessage({ type: "renderControl", running: true });
@@ -68,59 +110,102 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     };
   }, []);
 
-  // Worker message pump with frame coalescing via requestAnimationFrame,
-  // matching the reference implementation's scheduling strategy.
+  // Worker message pump with rAF coalescing.
   useEffect(() => {
-    let lastRender: ArrayBuffer | null = null;
-    const spf = new Array<number>(16).fill(0);
-    let spfIdx = 0;
-    let lastDraw = performance.now();
-    const buffer = new Uint8ClampedArray(WIDTH * HEIGHT * 4);
+    let rafId: number | null = null;
+    let pendingFrame: ArrayBuffer | null = null;
 
-    const cb = (event: MessageEvent<WorkerToPageMessage>) => {
-      const data = event.data;
-      if (data.type === "draw") {
-        const shouldSchedule = lastRender === null;
-        lastRender = data.data;
-        if (shouldSchedule) {
-          requestAnimationFrame(() => {
-            if (lastRender === null || !canvasContextRef.current) {
-              return;
-            }
-            buffer.set(new Uint8ClampedArray(lastRender));
-            canvasContextRef.current.putImageData(
-              new ImageData(buffer, WIDTH, HEIGHT),
-              0,
-              0,
-            );
-            spf[spfIdx] = performance.now() - lastDraw;
-            lastDraw = performance.now();
-            spfIdx = (spfIdx + 1) % spf.length;
-            if (spfIdx === 0) {
-              setFps(spf.length / (spf.reduce((a, b) => a + b, 0) / 1000));
-            }
-            lastRender = null;
-          });
-        }
-      } else if (data.type === "runtimeError") {
-        setRuntimeError((prev) => prev ?? data.error);
-      } else if (data.type === "parseError") {
-        setParseError(data.error);
+    const flush = () => {
+      if (pendingFrame && canvasContextRef.current) {
+        const imgData = new ImageData(new Uint8ClampedArray(pendingFrame), WIDTH, HEIGHT);
+        canvasContextRef.current.putImageData(imgData, 0, 0);
+      }
+      pendingFrame = null;
+      rafId = null;
+    };
+
+    const onMessage = (event: MessageEvent<WorkerToPageMessage>) => {
+      const msg = event.data;
+      switch (msg.type) {
+        case "draw":
+          pendingFrame = msg.data;
+          if (rafId === null) rafId = requestAnimationFrame(flush);
+          break;
+        case "parseError":
+          setParseError(msg.error);
+          setRuntimeError(null);
+          break;
+        case "runtimeError":
+          setRuntimeError(msg.error);
+          break;
+        case "parsed":
+          setParseError(null);
+          setRuntimeError(null);
+          break;
       }
     };
-    worker.addEventListener("message", cb);
-    return () => worker.removeEventListener("message", cb);
+
+    worker.addEventListener("message", onMessage);
+    return () => {
+      worker.removeEventListener("message", onMessage);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, []);
 
-  // Initial parse kicks off the preview loop (no-op until the wasm pkg loads).
+  // Composed code sent to worker AND backend: mirrors Go composer exactly.
+  const composedCode = useCallback(
+    () => composeProgram(code, { mode, gridWidth, speed }),
+    [code, mode, gridWidth, speed],
+  );
+
+  // Initial parse kicks off preview.
   useEffect(() => {
-    sendMessage({ type: "parse", code });
+    sendMessage({ type: "parse", code: composedCode() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Re-parse when user clicks Run or changes mode/speed/grid.
+  const reparse = useCallback(() => {
+    sendMessage({ type: "parse", code: composedCode() });
+  }, [composedCode]);
+
   const onRun = useCallback(() => {
-    sendMessage({ type: "parse", code });
-  }, [code]);
+    reparse();
+  }, [reparse]);
+
+  // Auto-reparse on control change (debounced via effect dependency)
+  useEffect(() => {
+    reparse();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, speed, gridWidth]);
+
+  // Send to device handler
+  const [sendStatus, setSendStatus] = useState<string>("");
+  const onSend = useCallback(async () => {
+    setSendStatus("sending…");
+    try {
+      const resp = await fetch("/api/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code: code,
+          mode: mode,
+          grid_width: gridWidth,
+          speed: speed,
+        }),
+      });
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({ error: { message: resp.statusText } }));
+        setSendStatus(`error: ${err?.error?.message ?? resp.status}`);
+        return;
+      }
+      const data = await resp.json();
+      setSendStatus(`sent ✓ (${data.id.slice(0, 8)}…)`);
+      setTimeout(() => setSendStatus(""), 4000);
+    } catch (e: unknown) {
+      setSendStatus(`failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, [code, mode, gridWidth, speed]);
 
   const errorMessage = parseError?.message ?? runtimeError?.message ?? null;
 
@@ -129,9 +214,57 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       <div className="toolbar">
         <button onClick={() => navigate("/")}>← Gallery</button>
         <button onClick={onRun}>Run</button>
+        <button onClick={onSend} disabled={!!sendStatus}>
+          Send to Device
+        </button>
         {presetName && <span className="status-pill">{presetName}</span>}
         <span className="status-pill">{fps > 0 ? `${fps.toFixed(0)} fps` : ""}</span>
+        {sendStatus && <span className="status-pill">{sendStatus}</span>}
         <span className="spacer" />
+
+        {/* Loop-mode selector */}
+        <label className="control-label">
+          Mode
+          <select value={mode} onChange={(e) => setMode(e.target.value as LoopMode)}>
+            {MODE_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {/* Speed slider */}
+        <label className="control-label">
+          Speed
+          <input
+            type="range"
+            min={1}
+            max={50}
+            step={1}
+            value={speed}
+            onChange={(e) => setSpeed(Number(e.target.value))}
+            style={{ width: 80 }}
+          />
+          <span className="control-value">{speed}</span>
+        </label>
+
+        {/* Grid width input */}
+        <label className="control-label">
+          Grid W
+          <input
+            type="number"
+            min={1}
+            max={1024}
+            value={gridWidth}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (!isNaN(n) && n >= 1 && n <= 1024) setGridWidth(n);
+            }}
+            style={{ width: 60 }}
+          />
+        </label>
+
         <span className="status-pill">
           preview {WIDTH}×{HEIGHT}
         </span>
@@ -142,14 +275,9 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           <MonacoEditor value={code} onChange={setCode} />
         </div>
         <div className="previewPane">
-          <canvas
-            ref={canvasRef}
-            className="previewCanvas"
-            width={WIDTH}
-            height={HEIGHT}
-          />
+          <canvas ref={canvasRef} className="previewCanvas" width={WIDTH} height={HEIGHT} />
           <div className="previewNote">
-            Preview renders x/y space; the real strip is 1032 px in a line.
+            Preview renders x/y space; real strip is 1032 px in a line. Mode: {mode} · W={gridWidth} · speed={speed}
           </div>
         </div>
       </div>
