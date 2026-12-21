@@ -48,7 +48,7 @@ function rgbToHex(rgb: RGB): string {
 // Uses xorshift-style PRNG written directly in anarchy for genuine per-LED-
 // per-frame pseudorandomness. All intermediate values kept under 2^24 to avoid
 // f32 precision loss (f32 has 24-bit mantissa; larger integers lose low bits).
-function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number, wrapMode: "repeat" | "bounce"): string {
+function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number, shimmyFreq: number = 1): string {
   const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
@@ -61,14 +61,8 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
 
   switch (mode) {
     case "static":
-      if (wrapMode === "bounce") {
-        code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
-        code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
-        code += `SRC = (x + TRI) % ${stripLen};\n`;
-      } else {
-        code += `OFF = (TIME % ${stripLen});\n`;
-        code += `SRC = (x + OFF) % ${stripLen};\n`;
-      }
+      // Static = painted colors held fixed, no motion at all.
+      code += `SRC = x;\n`;
       code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
     case "scroll_left":
@@ -81,12 +75,16 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
       code += `SRC = (${stripLen} - x + OFF) % ${stripLen};\n`;
       code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
-    case "shimmer":
-      code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
-      code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
+    case "shimmer": {
+      // Triangle wave: period scales inversely with shimmyFreq.
+      // freq=1 → default ~50-unit cycle; freq=2 → half-period, twice as fast.
+      const triPeriod = Math.max(1, Math.round(stripLen / shimmyFreq));
+      code += `TRI_RAW = (TIME % (${triPeriod} * 2));\n`;
+      code += `TRI = abs(TRI_RAW - ${triPeriod});\n`;
       code += `SRC = (x + TRI) % ${stripLen};\n`;
       code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
+    }
     case "pulse": {
       code += `H = ((x * 251 + time * 253) & 16383);\n`;
       code += `H = ((H * 257 + 127) & 16383);\n`;
@@ -246,7 +244,8 @@ export function Builder() {
   const [selectedColor, setSelectedColor] = useState<RGB>([255, 128, 0]);
   const [mode, setMode] = useState<AnimationMode>("scroll_right");
   const [speedMult, setSpeedMult] = useState(1);
-  const [wrapMode, setWrapMode] = useState<"repeat" | "bounce">("repeat");
+  const [shimmyFreq, setShimmyFreq] = useState(1);
+  const [paused, setPaused] = useState(false);
 
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
@@ -255,10 +254,10 @@ export function Builder() {
 
   // Regenerate code when inputs change
   useEffect(() => {
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, wrapMode);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq);
     setGeneratedCode(code);
     setParseError(null);
-  }, [mode, speedMult, stripLen, wrapMode]);
+  }, [mode, speedMult, stripLen, shimmyFreq]);
 
   // Canvas context init — single-row 1D strip
   useEffect(() => {
@@ -315,9 +314,9 @@ export function Builder() {
     paintRef.current.leds[off + 2] = selectedColor[2];
 
     redrawCanvas();
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, wrapMode);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq);
     setGeneratedCode(code);
-  }, [selectedColor, mode, speedMult, stripLen, wrapMode, redrawCanvas]);
+  }, [selectedColor, mode, speedMult, stripLen, shimmyFreq, redrawCanvas]);
 
   // Send init to worker so it loads the wasm module. Must happen before any parse messages.
   useEffect(() => {
@@ -372,9 +371,15 @@ export function Builder() {
     worker.postMessage({ type: "parse", code: generatedCode } as PageToWorkerMessage);
   }, [generatedCode]);
 
+  // Pause/resume sends renderControl to the worker. When paused, painting is
+  // visible on canvas without being overwritten by animated frames.
   useEffect(() => {
-    if (generatedCode) renderPreview();
-  }, [generatedCode, renderPreview]);
+    worker.postMessage({ type: "renderControl", running: !paused } as PageToWorkerMessage);
+  }, [paused]);
+
+  useEffect(() => {
+    if (generatedCode && !paused) renderPreview();
+  }, [generatedCode, renderPreview, paused]);
   // Send to device
   const onSend = useCallback(async () => {
     setSendStatus("sending…");
@@ -458,6 +463,9 @@ export function Builder() {
     <div className="app">
       <nav className="toolbar">
         <button onClick={() => navigate("/")}>← Gallery</button>
+        <button onClick={() => { setPaused(p => !p); }} title={paused ? "Resume preview" : "Pause preview"}>
+          {paused ? "▶ Resume" : "⏸ Pause"}
+        </button>
         <button onClick={renderPreview}>Re-Preview</button>
         <button onClick={onSend}>Send to Device</button>
         <span className="status">{sendStatus}</span>
@@ -501,14 +509,19 @@ export function Builder() {
             </select>
           </fieldset>
 
-          {mode === "static" && (
+
+          {mode === "shimmer" && (
             <fieldset>
-              <legend>Wrap Behavior</legend>
-              <select value={wrapMode} onChange={e => setWrapMode(e.target.value as "repeat" | "bounce")}>
-                <option value="repeat">Repeat (scroll continuously)</option>
-                <option value="bounce">Bounce (triangle wave)</option>
-              </select>
-              <p className="hint">How the pattern cycles through the strip.</p>
+              <legend>Shimmy Frequency: {shimmyFreq.toFixed(1)}×</legend>
+              <input
+                type="range"
+                min={0.25}
+                max={4}
+                step={0.25}
+                value={shimmyFreq}
+                onChange={e => setShimmyFreq(Number(e.target.value))}
+              />
+              <p className="hint">Triangle wave speed: 1× = default, 2× = twice as fast.</p>
             </fieldset>
           )}
 
