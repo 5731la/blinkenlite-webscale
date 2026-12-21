@@ -69,10 +69,11 @@ func NewMiddleware(opts Options, log *slog.Logger) *Middleware {
 func (m *Middleware) GenerateChallenge() (*altcha.Challenge, error) {
 	expires := time.Now().Add(time.Duration(m.opts.MaxTimeSec) * time.Second)
 	chal, err := altcha.CreateChallenge(altcha.CreateChallengeOptions{
-		Algorithm:   m.opts.Algorithm,
-		Cost:        m.opts.Cost,
-		ExpiresAt:   &expires,
+		Algorithm:              m.opts.Algorithm,
+		Cost:                   m.opts.Cost,
+		ExpiresAt:              &expires,
 		HMACKeySignatureSecret: m.opts.HMACSecret,
+		HMACSignatureSecret:    m.opts.HMACSecret,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("altcha: create challenge: %w", err)
