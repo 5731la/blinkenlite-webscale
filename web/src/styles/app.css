@@ -87,6 +87,17 @@ body {
   white-space: pre-wrap;
 }
 
+/* Monaco error-range decoration (mirrors reference App.tsx's squiggly-error). */
+.squiggly-error {
+  text-decoration: underline wavy #ff6b6b;
+  text-underline-offset: 3px;
+}
+
+.errorLine {
+  opacity: 0.75;
+  font-style: italic;
+}
+
 button {
   background: #2a2e35;
   color: #e6e6e6;

@@ -25,13 +25,6 @@ export type ParseResult = {
   parsed: boolean;
 };
 
-// Result of one render pass over the W×H authoring grid: three r,g,b values
-// per cell, row-major (cell i → canvas x = i % W, y = floor(i / W)) — the
-// coordinate mapping the Go composer's ROW/COL prologue establishes.
-export type RenderResult = {
-  pixels: Float32Array;
-};
-
 export type WebError = {
   location:
     | { Span: [[number, number], [number, number]] }

@@ -6,14 +6,18 @@ import * as monaco from "monaco-editor";
 export function MonacoEditor({
   value,
   onChange,
+  onEditorDidMount,
 }: {
   value: string;
   onChange: (value: string) => void;
+  onEditorDidMount?: (editor: monaco.editor.IStandaloneCodeEditor) => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const mountRef = useRef(onEditorDidMount);
+  mountRef.current = onEditorDidMount;
 
   useEffect(() => {
     if (!containerRef.current || editorRef.current) return;
@@ -30,6 +34,7 @@ export function MonacoEditor({
       onChangeRef.current(editor.getValue());
     });
     editorRef.current = editor;
+    mountRef.current?.(editor);
     return () => {
       editor.dispose();
       editorRef.current = null;

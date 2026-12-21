@@ -1,5 +1,6 @@
 // Editor view: Monaco split-pane with live WASM preview and loop-mode controls.
 
+import * as monaco from "monaco-editor";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { MonacoEditor } from "../components/MonacoEditor";
 import { getPreset, Preset } from "../api";
@@ -38,6 +39,9 @@ const MODE_OPTIONS: { value: LoopMode; label: string }[] = [
 export function Editor({ slug, initialCode }: { slug: string | null; initialCode: string | null }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasContextRef = useRef<CanvasRenderingContext2D | null>(null);
+  // Monaco handle + decoration collection for error-range squiggles.
+  const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
+  const decorationsRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null);
   const [code, setCode] = useState(initialCode ?? DEFAULT_CODE);
   const [presetName, setPresetName] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<WebError | null>(null);
@@ -163,6 +167,9 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           break;
         case "runtimeError":
           setRuntimeError(msg.error);
+          // Non-fatal: keep the last good frame on the canvas, but stop the
+          // loop so a crashing program doesn't spin forever. Run restarts it.
+          sendMessage({ type: "renderControl", running: false });
           break;
         case "parsed":
           setParseError(null);
@@ -236,8 +243,56 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       setSendStatus(`failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }, [code, mode, gridWidth, speed]);
+  // Error decoration (mirrors reference App.tsx): a parse or runtime error
+  // yields a location in wasm's LineCol coords — [line, col], both 1-based.
+  // Quote the offending line from the editor buffer above Monaco so the user
+  // sees what broke without hunting through the code. Runtime errors are
+  // non-fatal (toast-style banner); the worker stops its frame loop on them,
+  // and Run re-parses to resume.
+  const activeError = parseError ?? runtimeError;
+  const errorLineQuote = (() => {
+    if (!activeError || activeError.location === "None") return null;
+    const loc = activeError.location;
+    const line = "Span" in loc ? loc.Span[0][0] : loc.Pos[0];
+    const lines = code.split("\n");
+    if (line < 1 || line > lines.length) return null;
+    return `line ${line}: ${lines[line - 1].trim()}`;
+  })();
+  const errorMessage = activeError?.message ?? null;
 
-  const errorMessage = parseError?.message ?? runtimeError?.message ?? null;
+  // Error decoration (reference App.tsx): mark the offending source range
+  // with a squiggle whose hover shows the message. Pos → single character;
+  // Span → whole span. Both coordinate pairs are [line, col], 1-based.
+  useEffect(() => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    decorationsRef.current?.clear();
+    if (!activeError || activeError.location === "None") return;
+    const loc = activeError.location;
+    const range =
+      "Span" in loc
+        ? {
+            startLineNumber: loc.Span[0][0],
+            startColumn: loc.Span[0][1],
+            endLineNumber: loc.Span[1][0],
+            endColumn: loc.Span[1][1],
+          }
+        : {
+            startLineNumber: loc.Pos[0],
+            startColumn: loc.Pos[1],
+            endLineNumber: loc.Pos[0],
+            endColumn: loc.Pos[1] + 1,
+          };
+    decorationsRef.current = editor.createDecorationsCollection([
+      {
+        range,
+        options: {
+          hoverMessage: { value: activeError.message },
+          className: "squiggly-error",
+        },
+      },
+    ]);
+  }, [activeError]);
 
   return (
     <div className="app">
@@ -299,10 +354,24 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           preview {gridWidth}×{gridHeight}
         </span>
       </div>
-      {errorMessage && <div className="errorBanner">{errorMessage}</div>}
+      {errorMessage && (
+        <div className="errorBanner">
+          <span>{activeError?.error_type === "Runtime" ? "Runtime" : "Parse"} error: </span>
+          <span>{errorMessage}</span>
+          {errorLineQuote && <span className="errorLine"> ({errorLineQuote})</span>}
+        </div>
+      )}
       <div className="editorBlock">
         <div className="editorPane">
-          <MonacoEditor value={code} onChange={setCode} />
+          <MonacoEditor
+            value={code}
+            onChange={setCode}
+            onEditorDidMount={(editor) => {
+              editorRef.current = editor;
+              editor.layout();
+              editor.focus();
+            }}
+          />
         </div>
         <div className="previewPane">
           <canvas
