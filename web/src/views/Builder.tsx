@@ -64,7 +64,7 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number)
       emitStaticColors(code, leds, "SRC", undefined);
       break;
     case "shimmer":
-      code += `TRI_RAW = ((TIME % (${STRIP_WIDTH} * 2));\n`;
+      code += `TRI_RAW = (TIME % (${STRIP_WIDTH} * 2));\n`;
       code += `TRI = abs(TRI_RAW - ${STRIP_WIDTH});\n`;
       code += `SRC = (x + TRI) % ${STRIP_WIDTH};\n`;
       emitStaticColors(code, leds, "SRC", undefined);
