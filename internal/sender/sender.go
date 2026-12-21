@@ -4,11 +4,13 @@
 package sender
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -77,7 +79,6 @@ type Request struct {
 	DeviceAddr  string  // host:port; empty falls back to DefaultAddr
 	DefaultAddr string
 }
-
 // Send is a live or finished send handle.
 type Send struct {
 	ID         string
@@ -87,9 +88,37 @@ type Send struct {
 	cmd        *exec.Cmd
 	cancel     context.CancelFunc
 	done       chan struct{}
+	rp         io.Reader // read half of stdout pipe; nil if not tapped
+	ep         io.Reader // read half of stderr pipe
+	outW       *io.PipeWriter // closed by Stop so cmd.Wait can return
+	errW       *io.PipeWriter
 	mu         sync.Mutex
 	err        error
 	stopOnce   sync.Once
+}
+
+// Lines streams the subprocess's stdout and stderr, one entry per line. The
+// channel closes when both pipes are exhausted (process exit). Optional; call
+// at most once per Send. Returns nil for finished sends.
+func (s *Send) Lines() <-chan string {
+	out := make(chan string, 16)
+	if s.rp == nil {
+		close(out)
+		return out
+	}
+	go func() {
+		defer close(out)
+		for _, r := range []io.Reader{s.rp, s.ep} {
+			sc := bufio.NewScanner(r)
+			for sc.Scan() {
+				select {
+				case out <- sc.Text():
+				default: // slow consumer: drop rather than block the pipe
+				}
+			}
+		}
+	}()
+	return out
 }
 
 // Done returns a channel closed when the underlying process exits.
@@ -110,6 +139,14 @@ func (s *Send) Stop() {
 			// group so this never touches unrelated processes.
 			_ = syscall.Kill(-s.cmd.Process.Pid, syscall.SIGKILL)
 		}
+		// Close pipe write ends so cmd.Wait sees EOF and Done() closes even
+		// though the killed child may still hold inherited write fds.
+		if s.outW != nil {
+			_ = s.outW.Close()
+		}
+		if s.errW != nil {
+			_ = s.errW.Close()
+		}
 		_ = os.Remove(s.FileName)
 	})
 }
@@ -121,6 +158,14 @@ type Info struct {
 	StartedAt  time.Time `json:"startedAt"`
 	Active     bool      `json:"active"`
 	Err        string    `json:"err,omitempty"`
+}
+
+// Get returns a send by ID (live or finished) without removing it.
+func (m *Manager) Get(id string) (*Send, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sends[id]
+	return s, ok
 }
 
 // Manager owns the send lifecycle and filesystem hygiene.
@@ -305,9 +350,15 @@ func (m *Manager) Start(req Request) (*Send, error) {
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	// Bound output relay: discard rather than buffer unbounded streams.
-	cmd.Stdout = nil
-	cmd.Stderr = nil
+	// Safety net: if a descendant holds the pipe write ends open past Cancel,
+	// Wait gives up after WaitDelay instead of hanging forever.
+	cmd.WaitDelay = 5 * time.Second
+	// Tap stdout/stderr through pipes so the HTTP layer can relay progress.
+	// No size cap needed: output is bounded by CLI chatter lines, not pixels.
+	stdoutR, stdoutW := io.Pipe()
+	stderrR, stderrW := io.Pipe()
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 
 	s := &Send{
 		ID:         id,
@@ -317,6 +368,10 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		cmd:        cmd,
 		cancel:     cancel,
 		done:       make(chan struct{}),
+		rp:         stdoutR,
+		ep:         stderrR,
+		outW:       stdoutW,
+		errW:       stderrW,
 	}
 	m.sends[id] = s
 	m.mu.Unlock()
@@ -328,13 +383,16 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("sender: start cli: %w", err)
 	}
-
 	go func() {
 		err := cmd.Wait()
 		s.mu.Lock()
 		s.err = err
 		s.mu.Unlock()
 		close(s.done)
+		// Close pipe write ends so Lines() readers see EOF; exec already
+		// dup'd its own fds, so this cannot affect the child.
+		_ = stdoutW.Close()
+		_ = stderrW.Close()
 		// Clean up the temp file once the stream ends.
 		_ = os.Remove(fileName)
 		m.mu.Lock()
