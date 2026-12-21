@@ -24,7 +24,7 @@ services:
       dockerfile: deploy/Containerfile
     network_mode: host
     environment:
-      DATABASE_URL: postgres://blinken:${POSTGRES_PASSWORD:-blinken}@localhost:5432/blinkenlite?sslmode=disable
+      DATABASE_URL: postgres://blinken:${POSTGRES_PASSWORD:-blinken}@localhost:5439/blinkenlite?sslmode=disable
       DEVICE_ADDR: ${DEVICE_ADDR:-}
       BLINKENLITE_CLI: /usr/local/bin/blinkenlite-cli
       ALTCHA_ENABLED: ${ALTCHA_ENABLED:-false}
