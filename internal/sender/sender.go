@@ -342,19 +342,31 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		addr += ":1234"
 	}
 
+	// Stop any existing active sends — the device plays one stream at a time,
+	// so a new request implicitly replaces the old one rather than hitting a
+	// concurrency error.
 	m.mu.Lock()
-	active := 0
 	for _, s := range m.sends {
 		select {
 		case <-s.done:
 		default:
-			active++
+			s.Stop()
 		}
 	}
+	// Remove finished entries from the map to keep it tidy.
+	for id, s := range m.sends {
+		select {
+		case <-s.done:
+			delete(m.sends, id)
+		default:
+		}
+	}
+	active := len(m.sends)
 	if active >= m.maxConc {
 		m.mu.Unlock()
 		return nil, ErrConcurrencyCap
 	}
+	// Lock held through map insertion below; unlocked once at line ~422.
 	id := genUUIDv4()
 	fileName := path.Join(m.dataDir, id+".anarchy")
 

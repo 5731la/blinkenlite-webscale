@@ -51,11 +51,6 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   // Loop-mode controls (persisted per-slug in localStorage)
   const storageKey = slug ? `webscale:mode:${slug}` : "webscale:mode:_default";
 
-  const [previewFps, setPreviewFps] = useState<number>(() => {
-    const saved = localStorage.getItem(storageKey + ":pfps");
-    const n = Number(saved);
-    return !isNaN(n) && n >= 1 && n <= 60 ? n : 30;
-  });
   const [mode, setMode] = useState<LoopMode>(() => {
     const saved = localStorage.getItem(storageKey);
     return saved && isValidMode(saved) ? (saved as LoopMode) : "repeat";
@@ -84,15 +79,24 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   useEffect(() => {
     localStorage.setItem(storageKey + ":speed", String(speed));
   }, [speed, storageKey]);
-  useEffect(() => {
-    localStorage.setItem(storageKey + ":pfps", String(previewFps));
-  }, [previewFps, storageKey]);
+
   useEffect(() => {
     localStorage.setItem(storageKey + ":gw", String(gridWidth));
   }, [gridWidth, storageKey]);
 
-  // Load preset by slug when routed from the gallery.
+  // Load preset by slug when routed from the gallery. Stop any active send
+  // from a previous preset before switching (device plays one stream at a time).
   useEffect(() => {
+    // Abort previous send if one was started for a different slug.
+    fetch("/api/sends", { method: "GET" })
+      .then((r) => r.json())
+      .then((sends: Array<{ id: string }>) => {
+        if (Array.isArray(sends) && sends.length > 0) {
+          Promise.all(sends.map((s) => fetch(`/api/sends/${s.id}`, { method: "DELETE" })));
+        }
+      })
+      .catch(() => {}); // best-effort; server auto-stops on new send anyway
+
     if (!slug) return;
     let cancelled = false;
     getPreset(slug)
@@ -147,15 +151,23 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     let pendingFrame: { data: ArrayBuffer; width: number; height: number; frame_count: number } | null = null;
     let lastDrawnCount = -1;
 
+    // Tile count: how many copies of the base W×H grid to stack vertically.
+    // Shows users how their pattern repeats across multiple sections of the
+    // 1032-LED strip without changing the wasm execution or device output.
+    const TILE_ROWS = 4;
+
     const flush = () => {
       rafId = null;
       const msg = pendingFrame;
       pendingFrame = null;
       if (!msg || !canvasContextRef.current) return;
-      if (msg.frame_count <= lastDrawnCount) return; // stale (re-parsed mid-flight)
+      if (msg.frame_count <= lastDrawnCount) return;
       lastDrawnCount = msg.frame_count;
+      const ctx = canvasContextRef.current;
       const imgData = new ImageData(new Uint8ClampedArray(msg.data), msg.width, msg.height);
-      canvasContextRef.current.putImageData(imgData, 0, 0);
+      for (let t = 0; t < TILE_ROWS; t++) {
+        ctx.putImageData(imgData, 0, t * msg.height);
+      }
     };
 
     const onMessage = (event: MessageEvent<WorkerToPageMessage>) => {
@@ -210,10 +222,6 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Send preview FPS to worker whenever it changes.
-  useEffect(() => {
-    sendMessage({ type: "setFps", fps: previewFps });
-  }, [previewFps]);
 
   // Re-parse when user clicks Run or changes mode/speed/grid.
   const reparse = useCallback(() => {
@@ -350,27 +358,28 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           />
         </label>
 
-        {/* Preview refresh rate: slider for quick adjustment + numeric override */}
+        {/* Speed controls how fast patterns move AND how often frames refresh
+            (preview ≡ device invariant). Range slider + numeric override. */}
         <label className="control-label">
-          Preview FPS
+          Animation Speed
           <input
             type="range"
             min={1}
             max={60}
             step={1}
-            value={previewFps}
-            onChange={(e) => setPreviewFps(Number(e.target.value))}
+            value={speed}
+            onChange={(e) => setSpeed(Number(e.target.value))}
             style={{ width: 80 }}
           />
           <input
             type="number"
             min={1}
-            max={60}
+            max={100}
             step={1}
-            value={previewFps}
+            value={speed}
             onChange={(e) => {
               const n = Number(e.target.value);
-              if (!isNaN(n) && n >= 1 && n <= 60) setPreviewFps(n);
+              if (!isNaN(n) && n >= 1 && n <= 100) setSpeed(n);
             }}
             style={{ width: 50 }}
           />
@@ -420,10 +429,10 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
             ref={canvasRef}
             className="previewCanvas"
             width={gridWidth}
-            height={gridHeight}
+            height={gridHeight * 4}
           />
           <div className="previewNote">
-            Preview renders x/y space; real strip is 1032 px in a line. Mode: {mode} · W={gridWidth} · speed={speed}
+            Preview tiles ×4 to show repetition; real strip is 1032 px in a line. Mode: {mode} · W={gridWidth} · speed={speed}
           </div>
         </div>
       </div>
