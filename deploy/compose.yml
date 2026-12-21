@@ -28,6 +28,7 @@ services:
       DEVICE_ADDR: ${DEVICE_ADDR:-}
       BLINKENLITE_CLI: /usr/local/bin/blinkenlite-cli
       ALTCHA_ENABLED: ${ALTCHA_ENABLED:-false}
+      ALTCHA_PEPPER: ${ALTCHA_PEPPER:-}
       LLM_ENABLED: ${LLM_ENABLED:-false}
       LLM_ENDPOINT: ${LLM_ENDPOINT:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
