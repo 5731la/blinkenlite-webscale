@@ -67,6 +67,22 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
+
+	// Record successful generation for future recall / analytics.
+	if s.store != nil {
+		histErr := db.RecordBuilderHistory(r.Context(), s.store.Pool(), db.BuilderHistoryEntry{
+			Code:      code,
+			Prompt:    prompt,
+			Mode:      "composed", // LLM-generated code is always composed mode
+			StripLen:  1032,       // default; frontend may override
+			SpeedMult: 1.0,        // default; frontend tunes post-generation
+		})
+		if histErr != nil {
+			s.log.Error("failed to record builder history", "err", histErr)
+			// Non-fatal: don't fail the request if history recording fails.
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{"code": code})
 }
 
