@@ -11,16 +11,29 @@ build:
 test:
 	$(GO) test ./... -count=1
 
+# Integration tests (requires a live database; no services are started here).
+# Usage: TEST_DB=1 DATABASE_URL=postgres://user:pass@host/db make test-integration
+test-integration:
+	@test -n "$$TEST_DB" || (echo "TEST_DB=1 required to run integration tests" && exit 1)
+	@test -n "$$DATABASE_URL" || (echo "DATABASE_URL must be set" && exit 1)
+	$(GO) test -tags integration -count=1 ./internal/db/
+
 vet:
 	$(GO) vet ./...
 
 lint: vet
 	@command -v golangci-lint >/dev/null 2>&1 && golangci-lint run || echo "(golangci-lint not installed; vet passed)"
 
-# frontend build (requires node/pnpm; outputs into internal/web/dist)
+# frontend build (requires node/pnpm; outputs into internal/web/dist).
+# Uses corepack-pinned pnpm@8 per repo convention; if the toolchain is
+# unavailable it leaves the committed placeholder embed untouched.
 web:
-	cd web && pnpm install --frozen-lockfile && pnpm run build
+	@{ command -v pnpm >/dev/null 2>&1 || COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm --version >/dev/null 2>&1; } \
+		|| { echo "pnpm not available; leaving placeholder internal/web/dist in place"; exit 1; }
+	cd web && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile && corepack pnpm run build
+	@test -s web/dist/index.html || { echo "ERROR: web build produced no dist/index.html; keeping placeholder"; exit 1; }
 	rm -rf internal/web/dist && cp -r web/dist internal/web/dist
+	@test -s internal/web/dist/index.html || { echo "ERROR: embedded dist lost its index.html"; exit 1; }
 
 image:
 	podman build -t blinkenlite-webscale:latest -f deploy/Containerfile .
