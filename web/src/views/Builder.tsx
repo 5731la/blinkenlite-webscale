@@ -267,6 +267,8 @@ export function Builder() {
   const [paused, setPaused] = useState(false);
 
   const [generatedCode, setGeneratedCode] = useState("");
+  const [lastGenContext, setLastGenContext] = useState<{prompt: string; messages: any[]; rawOutput: string} | null>(null);
+  const [feedbackSent, setFeedbackSent] = useState<"up"|"down"|null>(null);
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -497,6 +499,8 @@ export function Builder() {
         setAiError(result.error);
       } else if (result.code) {
         setGeneratedCode(result.code);
+        setLastGenContext({ prompt: aiPrompt, messages: result.messages || [], rawOutput: result.code });
+        setFeedbackSent(null);
         setParseError(null);
       }
     } catch (err) {
@@ -505,6 +509,24 @@ export function Builder() {
       setAiLoading(false);
     }
   }, [aiPrompt, aiLoading]);
+
+  const sendFeedback = useCallback(async (rating: number) => {
+    if (!lastGenContext) return;
+    try {
+      await fetch("/api/llm/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user_prompt: lastGenContext.prompt,
+          messages: lastGenContext.messages,
+          raw_output: lastGenContext.rawOutput,
+          final_code: generatedCode,
+          rating,
+        }),
+      });
+      setFeedbackSent(rating === 1 ? "up" : "down");
+    } catch { /* non-fatal */ }
+  }, [lastGenContext, generatedCode]);
 
   return (
     <div className="app">
@@ -667,6 +689,15 @@ export function Builder() {
             spellCheck={false}
             style={{ width: "100%", fontFamily: "monospace", fontSize: "0.8em", resize: "vertical", minHeight: "8em" }}
           />
+          <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem", alignItems: "center" }}>
+            <button onClick={() => sendFeedback(1)} disabled={!lastGenContext || feedbackSent === "up"} title="Good output">
+              👍
+            </button>
+            <button onClick={() => sendFeedback(-1)} disabled={!lastGenContext || feedbackSent === "down"} title="Bad output">
+              👎
+            </button>
+            {feedbackSent && <span className="hint">{feedbackSent === "up" ? "Thanks!" : "Noted."}</span>}
+          </div>
           <p className="hint">Edit directly; changes take effect on next Re-Preview or Send.</p>
         </details>
       </div>

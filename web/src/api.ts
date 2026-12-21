@@ -34,11 +34,11 @@ export async function getPreset(slug: string): Promise<Preset> {
   return getJSON<Preset>(`/api/presets/${encodeURIComponent(slug)}`);
 }
 
-export async function llmGenerate(prompt: string): Promise<{ code?: string; error?: string }> {
+export async function llmGenerate(prompt: string): Promise<{ code?: string; messages?: any[]; error?: string }> {
   const res = await fetch("/api/llm/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt }),
   });
-  return (await res.json()) as { code?: string; error?: string };
+  return (await res.json()) as { code?: string; messages?: any[]; error?: string };
 }

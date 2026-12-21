@@ -22,9 +22,23 @@ var ErrDisabled = errors.New("llm: mode is not configured")
 // ErrTruncated indicates the model's output was cut off by max_tokens.
 var ErrTruncated = errors.New("llm: output truncated by token limit (finish_reason=length)")
 
+// ChatMessage is one entry in the conversation sent to the model.
+type ChatMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// GenerationResult holds everything needed to reconstruct what was asked and produced.
+type GenerationResult struct {
+	Code         string          // validated anarchy output
+	Messages     []ChatMessage   // full messages array sent to the model (system + user)
+	Model        string          // model name used
+	FinishReason string          // "stop", "length", etc.
+}
+
 // Generator produces anarchy code from a natural-language prompt.
 type Generator interface {
-	Generate(ctx context.Context, prompt string) (string, error)
+	Generate(ctx context.Context, prompt string) (*GenerationResult, error)
 }
 
 // Options configures the enabled generator.
@@ -41,8 +55,8 @@ type disabledGen struct{}
 // NewDisabled returns a generator that always fails with ErrDisabled.
 func NewDisabled() Generator { return &disabledGen{} }
 
-func (d *disabledGen) Generate(_ context.Context, _ string) (string, error) {
-	return "", ErrDisabled
+func (d *disabledGen) Generate(_ context.Context, _ string) (*GenerationResult, error) {
+	return nil, ErrDisabled
 }
 
 // NewOpenAICompatible returns a generator calling an OpenAI-shaped endpoint.
@@ -167,23 +181,24 @@ type chatResponse struct {
 	} `json:"error"`
 }
 
-func (g *openAIGen) Generate(ctx context.Context, prompt string) (string, error) {
+func (g *openAIGen) Generate(ctx context.Context, prompt string) (*GenerationResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, g.opts.Timeout)
 	defer cancel()
 
+	msgs := []chatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: prompt}}
 	body, err := json.Marshal(chatRequest{
 		Model:       g.opts.Model,
-		Messages:    []chatMessage{{Role: "system", Content: systemPrompt}, {Role: "user", Content: prompt}},
+		Messages:    msgs,
 		MaxTokens:   g.opts.MaxTokens,
 		Temperature: 0.7,
 	})
 	if err != nil {
-		return "", fmt.Errorf("llm: marshal request: %w", err)
+		return nil, fmt.Errorf("llm: marshal request: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.opts.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", fmt.Errorf("llm: build request: %w", err)
+		return nil, fmt.Errorf("llm: build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if g.opts.APIKey != "" {
@@ -192,28 +207,28 @@ func (g *openAIGen) Generate(ctx context.Context, prompt string) (string, error)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("llm: do request: %w", err)
+		return nil, fmt.Errorf("llm: do request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	const maxResp = 1 << 20 // 1 MiB cap on response body
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResp))
 	if err != nil {
-		return "", fmt.Errorf("llm: read response: %w", err)
+		return nil, fmt.Errorf("llm: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("llm: endpoint returned %d: %s", resp.StatusCode, truncate(string(data), 200))
+		return nil, fmt.Errorf("llm: endpoint returned %d: %s", resp.StatusCode, truncate(string(data), 200))
 	}
 
 	var cr chatResponse
 	if err := json.Unmarshal(data, &cr); err != nil {
-		return "", fmt.Errorf("llm: decode response: %w", err)
+		return nil, fmt.Errorf("llm: decode response: %w", err)
 	}
 	if cr.Error != nil {
-		return "", fmt.Errorf("llm: endpoint error: %s", cr.Error.Message)
+		return nil, fmt.Errorf("llm: endpoint error: %s", cr.Error.Message)
 	}
 	if len(cr.Choices) == 0 {
-		return "", errors.New("llm: empty response (no choices)")
+		return nil, errors.New("llm: empty response (no choices)")
 	}
 	code := strings.TrimSpace(cr.Choices[0].Message.Content)
 	// Strip accidental markdown fences some models add despite instructions.
@@ -222,12 +237,22 @@ func (g *openAIGen) Generate(ctx context.Context, prompt string) (string, error)
 	code = strings.TrimSuffix(code, "```")
 	code = strings.TrimSpace(code)
 	if code == "" {
-		return "", errors.New("llm: model returned empty program")
+		return nil, errors.New("llm: model returned empty program")
+	}
+	outMsgs := make([]ChatMessage, len(msgs))
+	for i, m := range msgs {
+		outMsgs[i] = ChatMessage{Role: m.Role, Content: m.Content}
+	}
+	result := &GenerationResult{
+		Code:         code,
+		Messages:     outMsgs,
+		Model:        g.opts.Model,
+		FinishReason: cr.Choices[0].FinishReason,
 	}
 	if cr.Choices[0].FinishReason == "length" {
-		return code, ErrTruncated
+		return result, ErrTruncated
 	}
-	return code, nil
+	return result, nil
 }
 
 func truncate(s string, n int) string {

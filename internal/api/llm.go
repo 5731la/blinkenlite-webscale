@@ -37,6 +37,7 @@ type llmGenerateRequest struct {
 func (s *Server) registerLLMRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/llm/generate", s.handleLLMGenerate)
 	mux.HandleFunc("GET /api/llm/failures", s.handleLLMFailures)
+	mux.HandleFunc("POST /api/llm/feedback", s.handleLLMFeedback)
 }
 
 func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +56,7 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, attempts, err := generateWithRetry(r.Context(), s.gen, prompt, llmMaxRetries)
+	result, attempts, err := generateWithRetry(r.Context(), s.gen, prompt, llmMaxRetries)
 	if err != nil {
 		s.log.Error("llm generation failed", "err", err, "attempts", len(attempts))
 		if s.store != nil {
@@ -68,22 +69,68 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Record successful generation for future recall / analytics.
+	// Record successful generation with full context for future recall / feedback analysis.
 	if s.store != nil {
 		histErr := db.RecordBuilderHistory(r.Context(), s.store.Pool(), db.BuilderHistoryEntry{
-			Code:      code,
+			Code:      result.Code,
 			Prompt:    prompt,
-			Mode:      "composed", // LLM-generated code is always composed mode
-			StripLen:  1032,       // default; frontend may override
-			SpeedMult: 1.0,        // default; frontend tunes post-generation
+			Mode:      "composed",
+			StripLen:  1032,
+			SpeedMult: 1.0,
 		})
 		if histErr != nil {
 			s.log.Error("failed to record builder history", "err", histErr)
-			// Non-fatal: don't fail the request if history recording fails.
+		}
+		// Store pre-feedback entry so later rating updates have a row to attach to.
+		msgs := make([]any, len(result.Messages))
+		for i, m := range result.Messages {
+			msgs[i] = map[string]string{"role": m.Role, "content": m.Content}
+		}
+		fbErr := db.RecordLLMFeedback(r.Context(), s.store.Pool(), prompt, msgs, result.Code, result.Code, 0, "")
+		if fbErr != nil {
+			s.log.Error("failed to pre-record llm feedback", "err", fbErr)
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"code": code})
+	msgsOut := make([]map[string]string, len(result.Messages))
+	for i, m := range result.Messages {
+		msgsOut[i] = map[string]string{"role": m.Role, "content": m.Content}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": result.Code, "messages": msgsOut})
+}
+
+// handleLLMFeedback records a user's thumbs-up/down rating on previously generated code.
+func (s *Server) handleLLMFeedback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		UserPrompt string  `json:"user_prompt"`
+		Messages   []any   `json:"messages"`
+		RawOutput  string  `json:"raw_output"`
+		FinalCode  string  `json:"final_code"`
+		Rating     int     `json:"rating"`
+		Comment    *string `json:"comment,omitempty"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	if req.Rating != 1 && req.Rating != -1 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "rating must be 1 or -1"})
+		return
+	}
+	comment := ""
+	if req.Comment != nil {
+		comment = *req.Comment
+	}
+	if err := db.RecordLLMFeedback(r.Context(), s.store.Pool(), req.UserPrompt, req.Messages, req.RawOutput, req.FinalCode, req.Rating, comment); err != nil {
+		s.log.Error("failed to store llm feedback", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal error"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // generateWithRetry calls gen.Generate repeatedly until it returns code that
@@ -91,22 +138,22 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 // failed attempt the reason is re-sent to the model alongside the previous
 // output so it can self-correct. Returns the generated code on success, or
 // an error + all collected attempt details for failure storage.
-func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, maxRetries int) (string, []db.LLMFailureAttempt, error) {
+func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, maxRetries int) (*llm.GenerationResult, []db.LLMFailureAttempt, error) {
 	var attempts []db.LLMFailureAttempt
 	userMsg := prompt
 	var lastErr error
 	truncCount := 0
 	for range maxRetries {
-		code, err := gen.Generate(ctx, userMsg)
+		result, err := gen.Generate(ctx, userMsg)
 		if err != nil {
-			if errors.Is(err, llm.ErrTruncated) {
+			if errors.Is(err, llm.ErrTruncated) && result != nil {
 				truncCount++
 				lastErr = err
-				attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: "truncated by token limit"})
+				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: "truncated by token limit"})
 				if truncCount >= 3 {
 					userMsg = fmt.Sprintf("%s\n\n[CRITICAL: your last %d attempts were ALL cut off by the token limit. You MUST write a program under 60 lines. Delete half your helper functions. Use only sin/cos for animation — no fbm, no noise routines, no complex math chains. The program will be rejected if it exceeds 60 lines.] Output ONLY the simplified anarchy program.", prompt, truncCount)
 				} else {
-					userMsg = fmt.Sprintf("%s\n\n[attempt rejected: output was truncated mid-expression. Your program is too long and gets cut off. Simplify drastically: maximum 2-3 helper functions, use simple sin/cos instead of complex math. Target under 60 lines total.]\nPrevious partial output:\n%s\n\nRegenerate a COMPLETE, SHORTER program. Output ONLY the corrected anarchy program.", prompt, truncateForFeedback(code))
+					userMsg = fmt.Sprintf("%s\n\n[attempt rejected: output was truncated mid-expression. Your program is too long and gets cut off. Simplify drastically: maximum 2-3 helper functions, use simple sin/cos instead of complex math. Target under 60 lines total.]\nPrevious partial output:\n%s\n\nRegenerate a COMPLETE, SHORTER program. Output ONLY the corrected anarchy program.", prompt, truncateForFeedback(result.Code))
 				}
 				continue
 			}
@@ -114,29 +161,29 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 			attempts = append(attempts, db.LLMFailureAttempt{TransportError: err.Error()})
 			continue
 		}
-		if verr := validateAnarchy(code); verr == nil {
-			if len(code) > llmMaxCodeBytes {
+		if verr := validateAnarchy(result.Code); verr == nil {
+			if len(result.Code) > llmMaxCodeBytes {
 				lastErr = fmt.Errorf("generated code exceeds %d bytes", llmMaxCodeBytes)
-				attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: lastErr.Error()})
+				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: lastErr.Error()})
 			} else {
-				return code, attempts, nil
+				return result, attempts, nil
 			}
 		} else {
 			lastErr = verr
 			truncCount = 0 // reset on non-truncation failure
-			attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: verr.Error()})
-			userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v]\nPrevious output:\n%s\n\nRegenerate the program fixing the issue. Output ONLY the corrected anarchy program.", prompt, lastErr, code)
+			attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: verr.Error()})
+			userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v]\nPrevious output:\n%s\n\nRegenerate the program fixing the issue. Output ONLY the corrected anarchy program.", prompt, lastErr, result.Code)
 			continue
 		}
 		// Size limit hit without truncation or validation error; feed back size info.
 		truncCount = 0
-		attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: lastErr.Error()})
-		userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v. Keep programs shorter and simpler.]\nPrevious output:\n%s\n\nRegenerate. Output ONLY the corrected anarchy program.", prompt, lastErr, truncateForFeedback(code))
+		attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: lastErr.Error()})
+		userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v. Keep programs shorter and simpler.]\nPrevious output:\n%s\n\nRegenerate. Output ONLY the corrected anarchy program.", prompt, lastErr, truncateForFeedback(result.Code))
 	}
 	if lastErr == nil {
 		lastErr = errors.New("generation produced no valid program")
 	}
-	return "", attempts, fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
+	return nil, attempts, fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
 }
 
 // truncateForFeedback caps feedback text sent back to the model to avoid
