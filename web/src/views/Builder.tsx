@@ -33,121 +33,126 @@ function rgbToHex(rgb: RGB): string {
 }
 
 // Generate anarchy code for the current painting + animation mode
-function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, cols: number): string {
+// Generate anarchy code for the current painting + animation mode.
+// This function produces SELF-CONTAINED code that operates directly on the
+// flat x ∈ [0, STRIP_WIDTH) runtime variable. The server's ComposeProgram
+// will pass it through untouched when mode="composed" is sent in the API.
+// All temporal animation uses TIME = (time * SPEED) / 27.0 to match the
+// device's CLI time scaling (time grows ~37 units/frame at 30fps).
+function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number): string {
+  // SPEED matches compose.go: TIME = (time * SPEED) / 27.0
   const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
-  // Map x ∈ [0,1032) to our strip index
-  code += `STRIP_X = (x * ${cols}) / ${STRIP_WIDTH};\n`;
-  code += `IDX = STRIP_X & 4294967295;\n`;
-
-  // Encode painted colors: sample from the painted data at runtime via time-modulo
-  // For static mode, we embed color data directly into generated expressions.
-  // For animated modes, we use TIME offsets.
+  // Shared prologue: map flat LED index to spatial coordinates and compute TIME.
+  // x is the CLI-provided flat LED index ∈ [0, 1032). We use it directly for
+  // addressing painted colors, and derive TIME for all temporal animation.
+  code += `TIME = (time * ${SPEED}) / 27.0;\n`;
 
   switch (mode) {
     case "static":
-      // Direct lookup: encode all 1032 colors as conditional chains
-      // Optimized: only emit non-black segments
-      emitStaticColors(code, leds);
+      emitStaticColors(code, leds, "x", undefined);
       break;
     case "scroll_left":
-      code += `OFF = (time * ${SPEED}) % ${STRIP_WIDTH};\n`;
-      code += `SRC = (IDX + OFF) % ${STRIP_WIDTH};\n`;
-      emitStaticColors(code, leds, "SRC");
+      code += `OFF = (TIME % ${STRIP_WIDTH});\n`;
+      code += `SRC = (x + OFF) % ${STRIP_WIDTH};\n`;
+      emitStaticColors(code, leds, "SRC", undefined);
       break;
     case "scroll_right":
-      code += `OFF = (time * ${SPEED}) % ${STRIP_WIDTH};\n`;
-      code += `SRC = (${STRIP_WIDTH} - IDX + OFF) % ${STRIP_WIDTH};\n`;
-      emitStaticColors(code, leds, "SRC");
+      code += `OFF = (TIME % ${STRIP_WIDTH});\n`;
+      code += `SRC = (${STRIP_WIDTH} - x + OFF) % ${STRIP_WIDTH};\n`;
+      emitStaticColors(code, leds, "SRC", undefined);
       break;
     case "shimmer":
-      // Triangle wave oscillation
-      code += `TRI_RAW = ((time * ${SPEED}) % (${STRIP_WIDTH} * 2));\n`;
+      code += `TRI_RAW = ((TIME % (${STRIP_WIDTH} * 2));\n`;
       code += `TRI = abs(TRI_RAW - ${STRIP_WIDTH});\n`;
-      code += `SRC = (IDX + TRI) % ${STRIP_WIDTH};\n`;
-      emitStaticColors(code, leds, "SRC");
+      code += `SRC = (x + TRI) % ${STRIP_WIDTH};\n`;
+      emitStaticColors(code, leds, "SRC", undefined);
       break;
     case "pulse":
-      // Brightness envelope over time
-      code += `PULSE = sin(time * ${SPEED * 0.3}) * 0.5 + 0.5;\n`;
+      code += `PULSE = sin(TIME * 0.3) * 0.5 + 0.5;\n`;
       code += `BRIGHT = PULSE * 255;\n`;
-      emitStaticColors(code, leds, "IDX", "BRIGHT");
+      emitStaticColors(code, leds, "x", "BRIGHT");
       break;
-    case "sparkle":
-      // Random sparkles against dark background
-      code += `SPARK = random ** 6;\n`;
-      code += `FADE = sin(time * ${SPEED * 0.2}) * 0.5 + 0.5;\n`;
-      code += `LUM = SPARK * FADE * 255;\n`;
-      code += `BASE_LUM = 30;\n`;
+    case "sparkle": {
+      // Deterministic per-LED twinkle using irrational phase multiplier.
+      // random is seeded ONCE per execution in the CLI, so we cannot use it
+      // for per-LED variation. Instead: each LED gets a unique sine phase
+      // via (x * K) % TAU, raised to a high power for sharp flash peaks.
+      code += `phase = (x * 7.6158) % 6.283;\n`;
+      code += `twinkle = sin(phase + TIME * 0.5) ** 8;\n`;
+      code += `fade = sin(TIME * 0.15) * 0.3 + 0.7;\n`;
+      code += `LUM = twinkle * fade * 200;\n`;
+      code += `BASE_LUM = 20;\n`;
       code += `TOTAL = LUM + BASE_LUM;\n`;
-      // Blend painted colors with sparkle luminance
       emitBlendedColors(code, leds, "TOTAL");
       break;
+    }
   }
 
-  // Infinite loop guarantee
+  // Infinite loop guarantee: reference time and random so they stay live.
   code += `_ = time; _ = random;\n`;
 
   return code;
 }
 
-// Emit static color assignments for each painted segment
+// Emit static color assignments for each painted segment using a proper
+// data structure instead of fragile string-scanning (which false-matched
+// partial variable names like R_PART_0_ inside R_PART_0_10).
 function emitStaticColors(code: string, leds: Uint8Array, idxVar?: string, brightVar?: string) {
-  const src = idxVar || "IDX";
-  const bright = brightVar ? `* ${brightVar} / 255` : "";
+  const src = idxVar || "x";
+  const bright = brightVar ? ` * ${brightVar} / 255` : "";
 
-  // Group consecutive same-color LEDs into runs
+  // Build run list as data, not strings.
+  interface Run { start: number; end: number; r: number; g: number; b: number; }
+  const runs: Run[] = [];
   let runStart = 0;
   while (runStart < STRIP_WIDTH) {
-    const startOff = runStart * 3;
-    const cr = leds[startOff], cg = leds[startOff + 1], cb = leds[startOff + 2];
-    
-    // Skip pure black runs unless it's the only color
-    if (cr === 0 && cg === 0 && cb === 0 && !hasAnyColor(leds)) {
-      runStart++;
-      continue;
-    }
-
+    const off = runStart * 3;
+    const cr = leds[off], cg = leds[off + 1], cb = leds[off + 2];
     let runEnd = runStart + 1;
     while (runEnd < STRIP_WIDTH) {
-      const off = runEnd * 3;
-      if (leds[off] !== cr || leds[off + 1] !== cg || leds[off + 2] !== cb) break;
+      const o = runEnd * 3;
+      if (leds[o] !== cr || leds[o + 1] !== cg || leds[o + 2] !== cb) break;
       runEnd++;
     }
-
-    // Only emit if there's visible color OR brightness modulation
-    if ((cr > 0 || cg > 0 || cb > 0) || bright) {
-      code += `IF_${runStart}_${runEnd} = (${src} >= ${runStart}) && (${src} < ${runEnd});\n`;
+    // Skip pure-black runs unless everything is black
+    if ((cr > 0 || cg > 0 || cb > 0) || !hasAnyColor(leds)) {
+      runs.push({ start: runStart, end: runEnd, r: cr, g: cg, b: cb });
     }
-
-    if (runEnd - runStart > 0) {
-      if (cr === 0 && cg === 0 && cb === 0) {
-        // Black region — contributes nothing
-      } else {
-        code += `R_PART_${runStart} = ${cr} * IF_${runStart}_${runEnd} ${bright};\n`;
-        code += `G_PART_${runStart} = ${cg} * IF_${runStart}_${runEnd} ${bright};\n`;
-        code += `B_PART_${runStart} = ${cb} * IF_${runStart}_${runEnd} ${bright};\n`;
-      }
-    }
-
     runStart = runEnd;
   }
 
-  // Accumulate final values
-  const parts = [];
-  for (let i = 0; i < STRIP_WIDTH; i++) {
-    if (code.includes(`R_PART_${i}_`)) {
-      parts.push(`R_PART_${i}`);
+  if (runs.length === 0) {
+    code += `r = 0;\ng = 0;\nb = 0;\n`;
+    return;
+  }
+
+  // Emit IF conditions and channel parts using unique indexed names.
+  const rParts: string[] = [];
+  const gParts: string[] = [];
+  const bParts: string[] = [];
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i];
+    const cond = `(${src} >= ${run.start}) && (${src} < ${run.end})`;
+    code += `IF_R${i} = ${cond};\n`;
+    if (run.r > 0) {
+      code += `R_P${i} = ${run.r} * IF_R${i}${bright};\n`;
+      rParts.push(`R_P${i}`);
+    }
+    if (run.g > 0) {
+      code += `G_P${i} = ${run.g} * IF_R${i}${bright};\n`;
+      gParts.push(`G_P${i}`);
+    }
+    if (run.b > 0) {
+      code += `B_P${i} = ${run.b} * IF_R${i}${bright};\n`;
+      bParts.push(`B_P${i}`);
     }
   }
-  if (parts.length > 0) {
-    code += `r = ${parts.join(" + ")};\n`;
-    code += `g = ${parts.filter((_, i) => code.includes(`G_PART_${i}_`)).map(p => p.replace("R_", "G_")).join(" + ")};\n`;
-    code += `b = ${parts.filter((_, i) => code.includes(`B_PART_${i}_`)).map(p => p.replace("R_", "B_")).join(" + ")};\n`;
-  } else {
-    code += `r = 0; g = 0; b = 0;\n`;
-  }
+
+  code += `r = ${rParts.length ? rParts.join(" + ") : "0"};\n`;
+  code += `g = ${gParts.length ? gParts.join(" + ") : "0"};\n`;
+  code += `b = ${bParts.length ? bParts.join(" + ") : "0"};\n`;
 }
 
 // Emit blended colors for sparkle mode
@@ -209,7 +214,7 @@ export function Builder() {
 
   // Regenerate code when inputs change
   useEffect(() => {
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, previewCols);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult);
     setGeneratedCode(code);
     setParseError(null);
   }, [mode, speedMult, previewCols]);
@@ -277,7 +282,7 @@ export function Builder() {
     redrawCanvas();
     
     // Immediate re-preview feedback (no workerReady gate needed; worker exists immediately)
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, previewCols);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult);
     worker.postMessage({ type: "parse", code } as PageToWorkerMessage);
   }, [selectedColor, mode, speedMult, redrawCanvas]);
 
@@ -323,7 +328,7 @@ export function Builder() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: generatedCode,
-          mode: mode === "static" ? "repeat" : mode,
+          mode: "composed",
           grid_width: previewCols,
           speed: speedMult,
         }),
