@@ -1,14 +1,21 @@
-// Anarchy-language Monaco tokenizer. Ported verbatim in spirit from
-// anarchy_web/www/syntax.ts (plain TS, no React coupling), adapted to the
-// bare `monaco-editor` package instead of react-monaco-editor's re-export.
+// Anarchy-language Monaco tokenizer. Verbatim port of
+// anarchy_web/www/syntax.ts (the reference app's tokenizer); the only change
+// is the monaco import: bare `monaco-editor` package instead of
+// react-monaco-editor's re-export, plus the onLanguageEncountered
+// registration from the reference (kept — it sets language configuration).
 import * as monaco from "monaco-editor";
 
-monaco.languages.register({ id: "anarchy" });
+monaco.languages.register({
+  id: "anarchy",
+});
 
 monaco.languages.registerTokensProviderFactory("anarchy", {
   create: async (): Promise<monaco.languages.IMonarchLanguage> => {
     return language;
   },
+});
+monaco.languages.onLanguageEncountered("anarchy", async () => {
+  monaco.languages.setLanguageConfiguration("anarchy", {});
 });
 
 const language: monaco.languages.IMonarchLanguage = {
