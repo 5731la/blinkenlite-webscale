@@ -10,7 +10,10 @@ import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
 type RGB = [number, number, number];
 
 const STRIP_WIDTH = 1032;
-const PREVIEW_COLS = 258; // Show 258 pixels per row in preview grid
+const DEFAULT_COLS = 56; // natural mapping to physical strip columns
+
+// Common preview resolutions (cols per row). Lower = bigger clickable LEDs.
+const RESOLUTION_OPTIONS = [56, 86, 104, 129, 258];
 
 type AnimationMode = "static" | "scroll_left" | "scroll_right" | "shimmer" | "pulse" | "sparkle";
 
@@ -30,12 +33,12 @@ function rgbToHex(rgb: RGB): string {
 }
 
 // Generate anarchy code for the current painting + animation mode
-function generateStripCode(leds: Uint8Array, mode: AnimationMode, fps: number): string {
-  const SPEED = Math.max(0.5, Math.min(30, fps / 10));
+function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, cols: number): string {
+  const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
   // Map x ∈ [0,1032) to our strip index
-  code += `STRIP_X = (x * ${PREVIEW_COLS}) / ${STRIP_WIDTH};\n`;
+  code += `STRIP_X = (x * ${cols}) / ${STRIP_WIDTH};\n`;
   code += `IDX = STRIP_X & 4294967295;\n`;
 
   // Encode painted colors: sample from the painted data at runtime via time-modulo
@@ -193,10 +196,11 @@ export function Builder() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const paintRef = useRef<PaintState>({ leds: new Uint8Array(STRIP_WIDTH * 3) });
-
   const [selectedColor, setSelectedColor] = useState<RGB>([255, 128, 0]);
+
   const [mode, setMode] = useState<AnimationMode>("scroll_right");
-  const [fps, setFps] = useState(15);
+  const [speedMult, setSpeedMult] = useState(1);
+  const [previewCols, setPreviewCols] = useState(DEFAULT_COLS);
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
@@ -205,10 +209,10 @@ export function Builder() {
 
   // Regenerate code when inputs change
   useEffect(() => {
-    const code = generateStripCode(paintRef.current.leds, mode, fps);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, previewCols);
     setGeneratedCode(code);
     setParseError(null);
-  }, [mode, fps]);
+  }, [mode, speedMult]);
 
 
 
@@ -216,22 +220,22 @@ export function Builder() {
   useEffect(() => {
     const c = canvasRef.current;
     if (!c) return;
-    c.width = PREVIEW_COLS;
-    c.height = Math.ceil(STRIP_WIDTH / PREVIEW_COLS);
+    c.width = previewCols;
+    c.height = Math.ceil(STRIP_WIDTH / previewCols);
     ctxRef.current = c.getContext("2d");
     redrawCanvas();
-  }, []);
+  }, [previewCols]);
 
   // Redraw the painted state on canvas
   const redrawCanvas = useCallback(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
-    const img = ctx.createImageData(PREVIEW_COLS, Math.ceil(STRIP_WIDTH / PREVIEW_COLS));
+    const img = ctx.createImageData(previewCols, Math.ceil(STRIP_WIDTH / previewCols));
     const leds = paintRef.current.leds;
     
     for (let y = 0; y < img.height; y++) {
       for (let x = 0; x < img.width; x++) {
-        const pixIdx = y * PREVIEW_COLS + x;
+        const pixIdx = y * previewCols + x;
         if (pixIdx >= STRIP_WIDTH) {
           // Off-strip: dark gray border
           const off = (y * img.width + x) * 4;
@@ -257,11 +261,11 @@ export function Builder() {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     
-    const scaleX = PREVIEW_COLS / rect.width;
-    const scaleY = Math.ceil(STRIP_WIDTH / PREVIEW_COLS) / rect.height;
+    const scaleX = previewCols / rect.width;
+    const scaleY = Math.ceil(STRIP_WIDTH / previewCols) / rect.height;
     const px = Math.floor((e.clientX - rect.left) * scaleX);
     const py = Math.floor((e.clientY - rect.top) * scaleY);
-    const pixIdx = py * PREVIEW_COLS + px;
+    const pixIdx = py * previewCols + px;
     
     if (pixIdx < 0 || pixIdx >= STRIP_WIDTH) return;
     
@@ -273,9 +277,9 @@ export function Builder() {
     redrawCanvas();
     
     // Immediate re-preview feedback (no workerReady gate needed; worker exists immediately)
-    const code = generateStripCode(paintRef.current.leds, mode, fps);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, previewCols);
     worker.postMessage({ type: "parse", code } as PageToWorkerMessage);
-  }, [selectedColor, mode, fps, redrawCanvas]);
+  }, [selectedColor, mode, speedMult, redrawCanvas]);
 
   // Worker message pump
   useEffect(() => {
@@ -321,7 +325,7 @@ export function Builder() {
           code: generatedCode,
           mode: mode === "static" ? "repeat" : mode,
           grid_width: 56,
-          speed: fps / 10,
+          speed: speedMult,
         }),
       });
       if (!resp.ok) {
@@ -333,7 +337,7 @@ export function Builder() {
     } catch (e) {
       setSendStatus(`network error: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [generatedCode, mode, fps]);
+  }, [generatedCode, mode, speedMult]);
 
   // Clear all LEDs
   const clearAll = useCallback(() => {
@@ -389,23 +393,40 @@ export function Builder() {
           </fieldset>
 
           <fieldset>
-            <legend>Speed: {fps} FPS</legend>
+            <legend>Preview Resolution</legend>
+            <select value={previewCols} onChange={e => setPreviewCols(Number(e.target.value))}>
+              {RESOLUTION_OPTIONS.map(cols => (
+                <option key={cols} value={cols}>
+                  {cols} × {Math.ceil(STRIP_WIDTH / cols)} ({(STRIP_WIDTH / cols).toFixed(0)}:1)
+                </option>
+              ))}
+            </select>
+            <p className="hint">Lower = larger clickable LEDs on screen.</p>
+          </fieldset>
+
+          <fieldset>
+            <legend>Speed: {speedMult.toFixed(2)}×</legend>
             <input
               type="range"
-              min={1}
-              max={60}
-              value={fps}
-              onChange={e => setFps(Number(e.target.value))}
+              min={0.25}
+              max={8}
+              step={0.25}
+              value={speedMult}
+              onChange={e => setSpeedMult(Number(e.target.value))}
             />
             <input
               type="number"
-              min={1}
-              max={60}
-              value={fps}
-              onChange={e => setFps(Math.max(1, Math.min(60, Number(e.target.value))))}
+              min={0.25}
+              max={8}
+              step={0.25}
+              value={speedMult}
+              onChange={e => {
+                const n = Number(e.target.value);
+                if (!isNaN(n) && n >= 0.25 && n <= 8) setSpeedMult(n);
+              }}
               style={{ width: "4em" }}
             />
-            <p className="hint">Lower = slower, more ambient. Backend handles LED refresh.</p>
+            <p className="hint">0.25× = very slow ambient · 1× = normal · 8× = fast.</p>
           </fieldset>
 
           <fieldset>
@@ -426,8 +447,8 @@ export function Builder() {
             onMouseLeave={() => setIsDrawing(false)}
           />
           <p className="caption">
-            Paint on the strip below · {PREVIEW_COLS}×{Math.ceil(STRIP_WIDTH / PREVIEW_COLS)} preview · 
-            {mode} · {fps} FPS
+            Paint on the strip below · {previewCols}×{Math.ceil(STRIP_WIDTH / previewCols)} preview · 
+            {mode} · {speedMult.toFixed(2)}× speed
           </p>
           {parseError && <pre className="errorBanner">{parseError}</pre>}
         </div>
