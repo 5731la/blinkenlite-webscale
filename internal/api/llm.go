@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
 	"strings"
 
 	"github.com/5731la/blinkenlite-webscale/internal/db"
@@ -25,6 +27,10 @@ const (
 	// llmMaxCodeBytes matches sender.MaxCodeBytes: generated code destined
 	// for the send path can never exceed it anyway.
 	llmMaxCodeBytes = 64 << 10
+	// runtimeTestFrames is how many frames to execute through the harness
+	// before accepting generated code. Catches runtime errors (undefined refs,
+	// division by zero paths, etc.) that structural validation misses.
+	runtimeTestFrames = 100
 )
 
 // SetGenerator attaches the LLM generator after construction (called by main).
@@ -156,6 +162,13 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 			if len(result.Code) > llmMaxCodeBytes {
 				lastErr = fmt.Errorf("generated code exceeds %d bytes", llmMaxCodeBytes)
 				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: lastErr.Error()})
+			} else if rtErr := runtimeTest(ctx, result.Code); rtErr != nil {
+				// Runtime error: feed back to model for retry.
+				lastErr = rtErr
+				truncCount = 0
+				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: rtErr.Error()})
+				userMsg = fmt.Sprintf("%s\n\n[runtime error: %v]\nPrevious output:\n%s\n\nFix the runtime error and regenerate. Output ONLY the corrected anarchy program.", prompt, rtErr, result.Code)
+				continue
 			} else {
 				return result, attempts, nil
 			}
@@ -185,6 +198,40 @@ func truncateForFeedback(s string) string {
 		return s
 	}
 	return s[:max] + "\n... [truncated for brevity]"
+}
+
+// runtimeTest executes the program through composer-harness for 100 frames
+// (uncapped framerate) to catch runtime errors that structural validation misses.
+// Returns nil on success, or a descriptive error including line:col if the
+// program fails at parse time or runtime.
+func runtimeTest(ctx context.Context, code string) error {
+	tmpFile, err := os.CreateTemp("", "anarchy-rt-*.anarchy")
+	if err != nil {
+		return fmt.Errorf("runtime test: create temp file: %w", err)
+	}
+	defer os.Remove(tmpFile.Name())
+	if _, err := tmpFile.WriteString(code); err != nil {
+		tmpFile.Close()
+		return fmt.Errorf("runtime test: write temp file: %w", err)
+	}
+	tmpFile.Close()
+
+	harnessPath := "/usr/local/bin/composer-harness"
+	if _, err := os.Stat(harnessPath); err != nil {
+		// Harness not available (dev environment); skip runtime test gracefully.
+		return nil
+	}
+
+	cmd := exec.CommandContext(ctx, harnessPath, "--program", tmpFile.Name(), "--frames", "100", "--width", "56")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("%s", msg)
+	}
+	return nil
 }
 
 // validateAnarchy performs structural checks on generated programs AND detects

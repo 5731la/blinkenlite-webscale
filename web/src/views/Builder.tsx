@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../router";
 import { worker } from "../workerRef";
-import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
+import { PageToWorkerMessage, WorkerToPageMessage, WebError } from "../workerTypes";
 import { llmGenerate } from "../api";
 
 type RGB = [number, number, number];
@@ -254,6 +254,21 @@ function hasAnyColor(leds: Uint8Array, len?: number): boolean {
   return false;
 }
 
+function formatWebError(err: WebError | null | undefined, fallback: string): string {
+  if (!err) return fallback;
+  let loc = "";
+  if (typeof err.location !== "string") {
+    if ("Pos" in err.location) {
+      const [line, col] = err.location.Pos;
+      loc = `Line ${line}, Col ${col}: `;
+    } else if ("Span" in err.location) {
+      const [[sl, sc], [el, ec]] = err.location.Span;
+      loc = sl === el ? `Line ${sl}, Cols ${sc}-${ec}: ` : `Lines ${sl}:${sc}-${el}:${ec}: `;
+    }
+  }
+  return `${loc}${err.message}`;
+}
+
 export function Builder() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -268,6 +283,9 @@ export function Builder() {
 
   const [generatedCode, setGeneratedCode] = useState("");
   const [lastGenContext, setLastGenContext] = useState<{prompt: string; messages: {role: string; content: string}[]; rawOutput: string} | null>(null);
+  const lastGenContextRef = useRef<typeof lastGenContext>(null);
+  const autoReportRef = useRef<(msg: string) => void>(() => {});
+  useEffect(() => { lastGenContextRef.current = lastGenContext; }, [lastGenContext]);
   const [aiGenerated, setAiGenerated] = useState(false); // true when current code is from LLM, not paint
   const [feedbackSent, setFeedbackSent] = useState<"up"|"down"|null>(null);
   const [showComment, setShowComment] = useState(false);
@@ -413,12 +431,24 @@ export function Builder() {
         case "parsed":
           setParseError(null);
           break;
-        case "runtimeError":
-          setParseError(msg.error?.message || "wasm execution error");
+        case "runtimeError": {
+          const err = msg.error;
+          const errMsg = formatWebError(err, "wasm execution error");
+          setParseError(errMsg);
+          if (lastGenContextRef.current) {
+            autoReportRef.current(errMsg);
+          }
           break;
-        case "parseError":
-          setParseError(msg.error?.message || "anarchy parse error");
+        }
+        case "parseError": {
+          const err = msg.error;
+          const errMsg = formatWebError(err, "anarchy parse error");
+          setParseError(errMsg);
+          if (lastGenContextRef.current) {
+            autoReportRef.current(errMsg);
+          }
           break;
+        }
       }
     };
     worker.addEventListener("message", onMsg);
@@ -564,6 +594,26 @@ export function Builder() {
       setFeedbackSent(rating === 1 ? "up" : "down");
     } catch { /* non-fatal */ }
   }, [lastGenContext, generatedCode, feedbackComment]);
+
+  // Keep autoReportRef in sync with the latest closure for stable access in useEffect([]) handler.
+  useEffect(() => {
+    autoReportRef.current = (errMsg: string) => {
+      const ctx = lastGenContextRef.current;
+      if (!ctx) return;
+      fetch("/api/llm/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          user_prompt: ctx.prompt,
+          messages: ctx.messages,
+          raw_output: ctx.rawOutput,
+          final_code: generatedCode,
+          rating: -1,
+          comment: `[auto-reported error] ${errMsg}`,
+        }),
+      }).catch(() => {});
+    };
+  }, [generatedCode]);
 
   return (
     <div className="app">

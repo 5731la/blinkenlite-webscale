@@ -49,6 +49,7 @@ name = "composer-harness"
 version = "0.1.0"
 dependencies = [
  "anarchy_core",
+ "pest",
 ]
 
 [[package]]

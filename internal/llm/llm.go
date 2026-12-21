@@ -105,7 +105,7 @@ FUNCTIONS (all take ONE numeric argument except len; all return f32):
   len(t)                       length of a tuple literal
 User-defined functions can also be called.
 
-PRE-BAKED HELPERS (include these verbatim at the top of your program if you need them — they are NOT builtins; they take only parameters so they work inside functions):
+PRE-BAKED HELPERS — THESE ARE NOT BUILTINS. THEY DO NOT EXIST IN THE LANGUAGE UNTIL YOU COPY THEM INTO YOUR PROGRAM. If you need any of these, you MUST paste the exact definition below at the top of your program (before any statements). Each takes only its own parameters so it works inside function bodies:
   function flr(v) { f = v % 1.0; return v - f; }                  // integer part (NO floor() builtin!)
   function mx(a, b) { if (a > b) { return a; } return b; }         // NO max() builtin!
   function mn(a, b) { if (a < b) { return a; } return b; }         // NO min() builtin!
