@@ -657,10 +657,17 @@ export function Builder() {
           {parseError && <pre className="errorBanner">{parseError}</pre>}
         </div>
 
-        {/* Generated code */}
-        <details className="code-pane">
-          <summary>Generated Anarchy Code</summary>
-          <pre>{generatedCode || "(waiting...)"}</pre>
+        {/* Generated code — editable so user can tweak before sending */}
+        <details className="code-pane" open>
+          <summary>Generated Anarchy Code (editable)</summary>
+          <textarea
+            value={generatedCode}
+            onChange={e => setGeneratedCode(e.target.value)}
+            rows={12}
+            spellCheck={false}
+            style={{ width: "100%", fontFamily: "monospace", fontSize: "0.8em", resize: "vertical", minHeight: "8em" }}
+          />
+          <p className="hint">Edit directly; changes take effect on next Re-Preview or Send.</p>
         </details>
       </div>
     </div>
