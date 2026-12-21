@@ -221,69 +221,61 @@ export function Builder() {
 
 
 
-  // Canvas context init — show strip as horizontal rows
+  // Canvas context init — show strip as HORIZONTAL line (width = display px, height = 1 row)
   useEffect(() => {
     const c = canvasRef.current;
     if (!c) return;
-    c.width = previewCols;
-    c.height = Math.ceil(STRIP_WIDTH / previewCols);
+    // Horizontal strip: map STRIP_WIDTH LEDs to ~800px max display width
+    const displayWidth = Math.min(STRIP_WIDTH, 800);
+    c.width = displayWidth;
+    c.height = 1;
     ctxRef.current = c.getContext("2d");
     redrawCanvas();
   }, [previewCols]);
 
-  // Redraw the painted state on canvas
+  // Redraw the painted state on canvas as a horizontal line
   const redrawCanvas = useCallback(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
-    const img = ctx.createImageData(previewCols, Math.ceil(STRIP_WIDTH / previewCols));
+    const displayWidth = Math.min(STRIP_WIDTH, 800);
+    const img = ctx.createImageData(displayWidth, 1);
     const leds = paintRef.current.leds;
     
-    for (let y = 0; y < img.height; y++) {
-      for (let x = 0; x < img.width; x++) {
-        const pixIdx = y * previewCols + x;
-        if (pixIdx >= STRIP_WIDTH) {
-          // Off-strip: dark gray border
-          const off = (y * img.width + x) * 4;
-          img.data[off] = 20;
-          img.data[off + 1] = 20;
-          img.data[off + 2] = 20;
-          img.data[off + 3] = 255;
-          continue;
-        }
-        const ledOff = pixIdx * 3;
-        const imgOff = (y * img.width + x) * 4;
-        img.data[imgOff] = leds[ledOff];
-        img.data[imgOff + 1] = leds[ledOff + 1];
-        img.data[imgOff + 2] = leds[ledOff + 2];
-        img.data[imgOff + 3] = 255;
-      }
+    for (let x = 0; x < displayWidth; x++) {
+      // Map display x back to LED index via proportional scaling
+      const ledIdx = Math.floor((x / displayWidth) * STRIP_WIDTH);
+      if (ledIdx >= STRIP_WIDTH) continue;
+      const ledOff = ledIdx * 3;
+      const imgOff = x * 4;
+      img.data[imgOff] = leds[ledOff];
+      img.data[imgOff + 1] = leds[ledOff + 1];
+      img.data[imgOff + 2] = leds[ledOff + 2];
+      img.data[imgOff + 3] = 255;
     }
     ctx.putImageData(img, 0, 0);
   }, [previewCols]);
 
-  // Handle mouse/touch painting
+  // Handle mouse/touch painting on horizontal strip
   const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     
-    const scaleX = previewCols / rect.width;
-    const scaleY = Math.ceil(STRIP_WIDTH / previewCols) / rect.height;
-    const px = Math.floor((e.clientX - rect.left) * scaleX);
-    const py = Math.floor((e.clientY - rect.top) * scaleY);
-    const pixIdx = py * previewCols + px;
+    // Map click position to LED index proportionally
+    const relX = e.clientX - rect.left;
+    const fracX = relX / rect.width;
+    const ledIdx = Math.floor(fracX * STRIP_WIDTH);
     
-    if (pixIdx < 0 || pixIdx >= STRIP_WIDTH) return;
+    if (ledIdx < 0 || ledIdx >= STRIP_WIDTH) return;
     
-    const off = pixIdx * 3;
+    const off = ledIdx * 3;
     paintRef.current.leds[off] = selectedColor[0];
     paintRef.current.leds[off + 1] = selectedColor[1];
     paintRef.current.leds[off + 2] = selectedColor[2];
     
     redrawCanvas();
-    
-    // Immediate re-preview feedback (no workerReady gate needed; worker exists immediately)
+    // Trigger worker re-parse with updated painted LEDs
     const code = generateStripCode(paintRef.current.leds, mode, speedMult);
-    worker.postMessage({ type: "parse", code } as PageToWorkerMessage);
+    setGeneratedCode(code);
   }, [selectedColor, mode, speedMult, redrawCanvas]);
 
   // Worker message pump
@@ -446,15 +438,13 @@ export function Builder() {
           <canvas
             ref={canvasRef}
             className="previewCanvas"
-            style={{ aspectRatio: `${STRIP_WIDTH} / ${Math.ceil(STRIP_WIDTH / previewCols)}` }}
             onMouseDown={(e) => { setIsDrawing(true); handlePaint(e); }}
             onMouseMove={(e) => { if (isDrawing) handlePaint(e); }}
             onMouseUp={() => setIsDrawing(false)}
             onMouseLeave={() => setIsDrawing(false)}
           />
           <p className="caption">
-            Paint on the strip below · {previewCols}×{Math.ceil(STRIP_WIDTH / previewCols)} preview · 
-            {mode} · {speedMult.toFixed(2)}× speed
+            Paint on the strip below
           </p>
           {parseError && <pre className="errorBanner">{parseError}</pre>}
         </div>

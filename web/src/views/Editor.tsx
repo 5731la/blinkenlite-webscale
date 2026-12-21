@@ -341,23 +341,6 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           </select>
         </label>
 
-        {/* Speed (pattern movement rate in LED-units/sec) */}
-        <label className="control-label">
-          Speed
-          <input
-            type="number"
-            min={1}
-            max={100}
-            step={1}
-            value={speed}
-            onChange={(e) => {
-              const n = Number(e.target.value);
-              if (!isNaN(n) && n >= 1 && n <= 100) setSpeed(n);
-            }}
-            style={{ width: 50 }}
-          />
-        </label>
-
         {/* Speed controls how fast patterns move AND how often frames refresh
             (preview ≡ device invariant). Range slider + numeric override. */}
         <label className="control-label">
