@@ -349,12 +349,30 @@ func checkForbiddenTokens(src string) error {
 	// The interpreter resolves identifiers inside a function body against
 	// scope=functionName only. Builtins (x,y,time,random,r,g,b) are registered
 	// with scope="" and are therefore UNREACHABLE from any function body.
-	// The parser catches this generically but gives no scoping explanation;
-	// we provide a teaching message so the model can self-correct on retry.
+	// Parameters declared in the signature ARE valid local bindings (registered
+	// under scope=functionName), so they must not be flagged.
 	for _, fd := range funcStarts {
 		body := extractBraceBlock(src, fd.bodyStart)
-		if bad := findBuiltinInBody(body, fd.name); bad != "" {
+		if bad := findBuiltinInBody(body, fd.name, fd.params); bad != "" {
 			return fmt.Errorf("function '%s' references '%s' in its body, but builtins are NOT accessible inside functions. Identifiers in a function body resolve ONLY against that function's own parameters and other previously-defined functions. Pass all needed values as arguments: call %s(x, time) etc. from top-level code where x/time/random ARE visible.", fd.name, bad, fd.name)
+		}
+	}
+
+	// --- Function ordering: grammar requires ALL function_definitions before ANY statement ---
+	// program = { SOI ~ function_definitions ~ statement_block ~ EOI }
+	// A statement appearing before a function definition produces "expected EOI or statement".
+	firstFuncIdx := -1
+	for i := range len(src) {
+		if strings.HasPrefix(src[i:], "function ") {
+			firstFuncIdx = i
+			break
+		}
+	}
+	if firstFuncIdx > 0 {
+		// Check if there's any non-whitespace, non-comment text before the first function def.
+		prefix := strings.TrimSpace(src[:firstFuncIdx])
+		if prefix != "" && !strings.HasPrefix(prefix, "//") {
+			return errors.New("all function definitions must appear BEFORE any statements in anarchy. Move every 'function NAME(...) {...}' block to the top of your program, before any assignments, if-blocks, or repeat-blocks.")
 		}
 	}
 
@@ -363,7 +381,8 @@ func checkForbiddenTokens(src string) error {
 
 type funcDef struct {
 	name      string
-	bodyStart int // index of '{' opening the body
+	bodyStart int    // index of '{' opening the body
+	params    []string // declared parameter names (registered under scope=name)
 }
 
 func findFunctionDefs(src string) []funcDef {
@@ -387,7 +406,22 @@ func findFunctionDefs(src string) []funcDef {
 		}
 		name := rest[:end]
 		afterName := rest[end:]
+		// Params live between '(' and ')' before the opening brace.
+		parenOpen := strings.Index(afterName, "(")
 		bracePos := strings.Index(afterName, "{")
+		var params []string
+		if parenOpen >= 0 && (bracePos < 0 || parenOpen < bracePos) {
+			closeRel := strings.Index(afterName[parenOpen:], ")")
+			if closeRel > 0 {
+				paramList := afterName[parenOpen+1 : parenOpen+closeRel]
+				for _, p := range strings.Split(paramList, ",") {
+					p = strings.TrimSpace(p)
+					if p != "" {
+						params = append(params, p)
+					}
+				}
+			}
+		}
 		if bracePos < 0 {
 			searchFrom = absIdx + 9
 			continue
@@ -395,6 +429,7 @@ func findFunctionDefs(src string) []funcDef {
 		defs = append(defs, funcDef{
 			name:      name,
 			bodyStart: absIdx + 9 + end + bracePos,
+			params:    params,
 		})
 		searchFrom = absIdx + 9 + end + bracePos + 1
 	}
@@ -423,30 +458,18 @@ func extractBraceBlock(src string, openIdx int) string {
 var builtinNames = []string{"x", "y", "time", "random", "r", "g", "b"}
 
 // findBuiltinInBody scans a function body for bare references to builtins.
-// Returns the first offending name found, or "" if none. Excludes the
-// function's own parameter names (which shadow the builtin by re-registering
-// under scope=functionName).
-func findBuiltinInBody(body string, funcName string) string {
-	// Collect param names: everything between '(' and ')' in the declaration
-	// preceding this body. We don't have the full decl here, so we rely on
-	// the caller having already extracted the body from '{' onward; params
-	// appear BEFORE the opening brace in source but their NAMES are what
-	// matter. For simplicity, we treat any identifier that matches a builtin
-	// AND is not immediately after '=' as suspicious — but actually the cleanest
-	// approach is: scan all identifiers in the body, check against builtins,
-	// and skip if the identifier was assigned TO earlier in the same body
-	// (which would mean it's a local var shadowing the builtin... except
-	// anarchy registers by (name,scope) pair so assignment inside a function
-	// DOES create a new slot under scope=funcName). Wait — that means assigning
-	// 't = time;' inside a function STILL fails at parse time because 'time'
-	// is looked up before assignment happens. So ANY bare reference to a builtin
-	// inside a function body is a ReferenceError regardless of whether it's
-	// later assigned. The only exception is if the builtin name appears as a
-	// PARAMETER name — but parameters are registered with scope=funcName too,
-	// so they'd shadow correctly. However we can't easily distinguish "param
-	// named time" from "reference to builtin time" without parsing the decl.
-	// Pragmatic fix: exclude single-letter r/g/b/x/y when they appear right
-	// after '(' or ',' (likely param position), flag all others.
+// Returns the first offending name found, or "" if none. Parameters declared
+// in the function signature are registered under scope=functionName and are
+// therefore valid local bindings — they must NOT be flagged.
+func findBuiltinInBody(body string, funcName string, params []string) string {
+	isParam := func(name string) bool {
+		for _, p := range params {
+			if p == name {
+				return true
+			}
+		}
+		return false
+	}
 	for _, builtin := range builtinNames {
 		searchFrom := 0
 		for {
@@ -465,10 +488,8 @@ func findBuiltinInBody(body string, funcName string) string {
 				searchFrom = absIdx + 1
 				continue
 			}
-			// Found a standalone builtin reference. Skip if it looks like
-			// a parameter declaration (preceded by '(' or ',' with optional space).
-			pre := strings.TrimRight(body[:absIdx], " \t")
-			if len(pre) > 0 && (pre[len(pre)-1] == '(' || pre[len(pre)-1] == ',') {
+			// Skip if this name is a declared parameter (valid local binding).
+			if isParam(builtin) {
 				searchFrom = absIdx + 1
 				continue
 			}
