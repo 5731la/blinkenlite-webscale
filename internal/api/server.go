@@ -11,6 +11,7 @@ import (
 	"github.com/5731la/blinkenlite-webscale/internal/altcha"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
+	"github.com/5731la/blinkenlite-webscale/internal/ratelimit"
 	"github.com/5731la/blinkenlite-webscale/internal/sender"
 )
 
@@ -21,8 +22,9 @@ type Server struct {
 	start  time.Time
 	static fs.FS
 	store  *db.Store
-	mgr    *sender.Manager
-	altcha *altcha.Middleware
+	mgr         *sender.Manager
+	altcha      *altcha.Middleware
+	rateLimiter *ratelimit.Limiter
 }
 
 // New builds the Server. static should be the embedded frontend FS.
@@ -35,6 +37,9 @@ func (s *Server) SetStore(store *db.Store) { s.store = store }
 
 // SetAltcha attaches the ALTCHA middleware after construction (called by main).
 func (s *Server) SetAltcha(mw *altcha.Middleware) { s.altcha = mw }
+
+// SetRateLimiter attaches the per-IP rate limiter after construction.
+func (s *Server) SetRateLimiter(rl *ratelimit.Limiter) { s.rateLimiter = rl }
 
 // Handler returns the root HTTP handler with middleware and routes.
 func (s *Server) Handler() http.Handler {
@@ -51,6 +56,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/", spaHandler(s.static))
 
 	var handler http.Handler = withMiddleware(s.log, mux)
+	if s.rateLimiter != nil {
+		handler = s.rateLimiter.Middleware(handler)
+	}
 	if s.altcha != nil {
 		handler = s.altcha.Wrap(handler)
 	}
