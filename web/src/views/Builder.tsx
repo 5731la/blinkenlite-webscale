@@ -48,7 +48,7 @@ function rgbToHex(rgb: RGB): string {
 // Uses xorshift-style PRNG written directly in anarchy for genuine per-LED-
 // per-frame pseudorandomness. All intermediate values kept under 2^24 to avoid
 // f32 precision loss (f32 has 24-bit mantissa; larger integers lose low bits).
-function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number, shimmyFreq: number = 1): string {
+function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number, shimmyFreq: number = 1, colorCorrected: boolean = false): string {
   const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
@@ -115,6 +115,23 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
       code += emitBlendedColors(leds, "LUM_R", "LUM_G", "LUM_B", stripLen);
       break;
     }
+  }
+
+  // Color correction: normalize against FastLED TypicalLEDStrip reference (255,176,240).
+  // Compensates WS2812B green deficiency and slight blue boost for accurate perceived color.
+  // Uses saturating clamp (not & 255 wrap) so saturated colors stay saturated.
+  if (colorCorrected) {
+    // Raw corrected values before clamping
+    code += `CR_RAW_R = (r * 100) / 100;\n`;
+    code += `CR_RAW_G = (g * 145) / 100;\n`;
+    code += `CR_RAW_B = (b * 106) / 100;\n`;
+    // Saturating clamp: if value > 255, subtract the excess (boolean mask × diff)
+    code += `OV_R = (CR_RAW_R > 255) * (CR_RAW_R - 255);\n`;
+    code += `OV_G = (CR_RAW_G > 255) * (CR_RAW_G - 255);\n`;
+    code += `OV_B = (CR_RAW_B > 255) * (CR_RAW_B - 255);\n`;
+    code += `r = CR_RAW_R - OV_R;\n`;
+    code += `g = CR_RAW_G - OV_G;\n`;
+    code += `b = CR_RAW_B - OV_B;\n`;
   }
 
   // Keep time and random live so infinite iterator doesn't optimize away.
@@ -245,6 +262,7 @@ export function Builder() {
   const [mode, setMode] = useState<AnimationMode>("scroll_right");
   const [speedMult, setSpeedMult] = useState(1);
   const [shimmyFreq, setShimmyFreq] = useState(1);
+  const [colorCorrected, setColorCorrected] = useState(false);
   const [paused, setPaused] = useState(false);
 
   const [generatedCode, setGeneratedCode] = useState("");
@@ -254,10 +272,10 @@ export function Builder() {
 
   // Regenerate code when inputs change
   useEffect(() => {
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq, colorCorrected);
     setGeneratedCode(code);
     setParseError(null);
-  }, [mode, speedMult, stripLen, shimmyFreq]);
+  }, [mode, speedMult, stripLen, shimmyFreq, colorCorrected]);
 
   // Canvas context init — single-row 1D strip
   useEffect(() => {
@@ -550,6 +568,19 @@ export function Builder() {
             <p className="hint">0.25× = very slow ambient · 1× = normal · 8× = fast.</p>
           </fieldset>
 
+
+          <fieldset>
+            <legend>Color Correction</legend>
+            <label style={{ display: "flex", alignItems: "center", gap: "0.5em", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={colorCorrected}
+                onChange={e => setColorCorrected(e.target.checked)}
+              />
+              Apply FastLED TypicalLEDStrip correction
+            </label>
+            <p className="hint">Compensates WS2812B green deficiency (R:255 G:176 B:240 reference).</p>
+          </fieldset>
           <fieldset>
             <legend>Actions</legend>
             <button onClick={clearAll}>Clear All</button>
