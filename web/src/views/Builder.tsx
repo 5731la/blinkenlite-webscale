@@ -9,7 +9,7 @@ import { navigate } from "../router";
 import { worker } from "../workerRef";
 import { PageToWorkerMessage, WorkerToPageMessage, WebError } from "../workerTypes";
 import { llmGenerate } from "../api";
-import { solveChallenge, isAltchaEnabled, clearAltchaPayload, initAltcha } from "../altcha";
+
 
 type RGB = [number, number, number];
 
@@ -297,14 +297,19 @@ export function Builder() {
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-  const [altchaReady, setAltchaReady] = useState(false); // Forces re-render after async config load
-  const [altchaSolving, setAltchaSolving] = useState(false);
-  const [altchaPayload, setAltchaPayload] = useState<string | null>(null);
-  // When AI-generated, preserve user edits and only apply structural transforms (speed/correction).
+  const [altchaConfigReady, setAltchaConfigReady] = useState(false);
+  const altchaPayloadRef = useRef<string | null>(null); // Populated by <altcha-widget> verified event
+  // Fetch server config to determine if altcha is enabled before rendering the widget.
+  useEffect(() => {
+    fetch("/api/config").then(r => r.json()).then(cfg => {
+      if (cfg.altchaEnabled) setAltchaConfigReady(true);
+    }).catch(() => {});
+  }, []);
   // When paint-derived, full regeneration from buffer on any setting change.
   useEffect(() => {
     if (aiGenerated) {
       // AI code: re-apply color correction transform if toggled, but don't regenerate structure
+
       setGeneratedCode(prev => {
         let code = prev;
         // Strip existing correction block if present, then re-add if checkbox is on
@@ -398,11 +403,6 @@ export function Builder() {
     setAiGenerated(false);
   }, [selectedColor, mode, speedMult, stripLen, shimmyFreq, colorCorrected, redrawCanvas]);
 
-  // Initialize altcha config on mount. initAltcha() is async and sets a module-level
-  // variable that doesn't trigger React re-renders, so we force one via setAltchaReady
-  // after it resolves. Without this, the button never appears even when server has
-  // altchaEnabled=true.
-  useEffect(() => { initAltcha().then(() => setAltchaReady(true)); }, []);
 
   // Send init to worker so it loads the wasm module. Must happen before any parse messages.
   useEffect(() => {
@@ -569,11 +569,10 @@ export function Builder() {
     setAiLoading(true);
     setAiError(null);
     try {
-      const result = await llmGenerate(aiPrompt.trim(), altchaPayload);
+      const result = await llmGenerate(aiPrompt.trim(), altchaPayloadRef.current);
       // Clear payload after use (single-use by design)
-      if (altchaPayload) {
-        clearAltchaPayload();
-        setAltchaPayload(null);
+      if (altchaPayloadRef.current) {
+        altchaPayloadRef.current = null;
       }
       if (result.error) {
         setAiError(result.error);
@@ -583,8 +582,6 @@ export function Builder() {
         setAiGenerated(true);
         setFeedbackSent(null);
         setParseError(null);
-        // Auto-preview after successful generation (not on every keystroke).
-        // Pass code explicitly to avoid stale closure: setGeneratedCode hasn't re-rendered yet.
         renderPreview(result.code);
       }
     } catch (err) {
@@ -592,26 +589,7 @@ export function Builder() {
     } finally {
       setAiLoading(false);
     }
-  }, [aiPrompt, aiLoading, altchaPayload, renderPreview]);
-
-  // Explicit altcha challenge solving with visible progress
-  const handleSolveAltcha = useCallback(async () => {
-    if (altchaSolving || !isAltchaEnabled()) return;
-    setAltchaSolving(true);
-    setAiError(null);
-    try {
-      const payload = await solveChallenge();
-      if (payload) {
-        setAltchaPayload(payload);
-      } else {
-        setAiError("Failed to solve proof-of-work challenge. Please try again.");
-      }
-    } catch {
-      setAiError("Proof-of-work solver unavailable. Check browser console for details.");
-    } finally {
-      setAltchaSolving(false);
-    }
-  }, [altchaSolving]);
+  }, [aiPrompt, aiLoading, renderPreview]);
 
   const sendFeedback = useCallback(async (rating: number) => {
     if (!lastGenContext) return;
@@ -765,17 +743,22 @@ export function Builder() {
               rows={3}
               style={{ width: "100%", resize: "vertical", fontSize: "0.85em" }}
             />
-            {altchaReady && isAltchaEnabled() && (
-              <div style={{ marginTop: "0.4rem", display: "flex", alignItems: "center", gap: "0.5em" }}>
-                <button
-                  onClick={handleSolveAltcha}
-                  disabled={altchaSolving || !!altchaPayload}
-                  style={{ fontSize: "0.85em" }}
-                >
-                  {altchaSolving ? "Solving…" : altchaPayload ? "✓ Challenge Solved" : "🔒 Solve Proof-of-Work"}
-                </button>
-                {altchaPayload && <span style={{ color: "var(--success)", fontSize: "0.8em" }}>Ready</span>}
-              </div>
+            {/* Native altcha widget: fetches challenge from /api/altcha/challenge,
+                solves PoW in a Web Worker, fires 'verified' event with payload. */}
+            {altchaConfigReady && (
+              <altcha-widget
+                ref={(el: HTMLElement | null) => {
+                  if (el) {
+                    el.addEventListener("verified", (e: Event) => {
+                      const detail = (e as CustomEvent).detail;
+                      altchaPayloadRef.current = detail?.payload || null;
+                    });
+                  }
+                }}
+                challenge="/api/altcha/challenge"
+                auto="off"
+                style={{ marginTop: "0.4rem", display: "block" }}
+              />
             )}
             <button onClick={handleAIGenerate} disabled={aiLoading || !aiPrompt.trim()} style={{ marginTop: "0.4rem" }}>
               {aiLoading ? "Generating…" : "✨ Generate"}
