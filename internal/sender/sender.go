@@ -43,6 +43,8 @@ const (
 	MaxGridWidth = 1024
 	// orphanAge is how old a leftover send file may be before the sweeper removes it.
 	orphanAge = time.Hour
+	// FrameSizeBytes is one device frame: 1032 pixels × RGB.
+	FrameSizeBytes = 3 * 1032
 )
 
 // addrPattern is deliberately conservative: letters, digits, dot, dash,
@@ -92,6 +94,10 @@ type Send struct {
 	ep         io.Reader // read half of stderr pipe
 	outW       *io.PipeWriter // closed by Stop so cmd.Wait can return
 	errW       *io.PipeWriter
+	frames     chan int      // per-frame counter fed by the loopback tee
+	teeStop    chan struct{} // closed by Stop to abort the relay
+	relayIn    chan net.Conn // accepted loopback conns are delivered here
+	cliConn    net.Conn      // the CLI's loopback connection, set by dispatch
 	mu         sync.Mutex
 	err        error
 	stopOnce   sync.Once
@@ -115,6 +121,26 @@ func (s *Send) Lines() <-chan string {
 				case out <- sc.Text():
 				default: // slow consumer: drop rather than block the pipe
 				}
+			}
+		}
+	}()
+	return out
+}
+
+// Frames emits one entry per completed device frame (FrameSizeBytes relayed
+// through the manager's loopback tee). The channel closes when the send ends.
+// Optional; call at most once per Send. nil if no tee was attached.
+func (s *Send) Frames() <-chan int {
+	if s.frames == nil {
+		return nil
+	}
+	out := make(chan int, 64)
+	go func() {
+		defer close(out)
+		for n := range s.frames {
+			select {
+			case out <- n:
+			default: // slow consumer: drop rather than stall the relay
 			}
 		}
 	}()
@@ -177,6 +203,9 @@ type Manager struct {
 
 	mu    sync.Mutex
 	sends map[string]*Send
+	// teeLn is the loopback listener every send's CLI connects to; accepted
+	// connections are relayed to the real device with frame counting.
+	teeLn net.Listener
 }
 
 // NewManager prepares the manager and sweeps orphan files from previous runs.
@@ -195,6 +224,12 @@ func NewManager(cliPath, dataDir string, maxConc int, defaultAddr string) (*Mana
 		defaultAddr: defaultAddr,
 		sends:       make(map[string]*Send),
 	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("sender: tee listener: %w", err)
+	}
+	m.teeLn = ln
+	go m.serveTee()
 	m.sweepOrphans()
 	return m, nil
 }
@@ -344,6 +379,7 @@ func (m *Manager) Start(req Request) (*Send, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	// CLI connects directly to the device; no loopback tee needed.
 	cmd := exec.CommandContext(ctx, m.cliPath, "send", addr, "single", fileName)
 	// Own process group so Stop can kill the whole tree.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -373,6 +409,7 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		outW:       stdoutW,
 		errW:       stderrW,
 	}
+	s.frames = make(chan int, 256)
 	m.sends[id] = s
 	m.mu.Unlock()
 
@@ -398,6 +435,7 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		m.mu.Lock()
 		delete(m.sends, s.ID)
 		m.mu.Unlock()
+		close(s.frames)
 	}()
 
 	return s, nil

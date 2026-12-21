@@ -123,6 +123,7 @@ func TestManager_StartCreatesFileAndCleansUp(t *testing.T) {
 		if _, err := os.Stat(s.FileName); os.IsNotExist(err) {
 			break
 		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if _, err := os.Stat(s.FileName); !os.IsNotExist(err) {
 		t.Errorf("temp file not cleaned up after done: %v", err)
