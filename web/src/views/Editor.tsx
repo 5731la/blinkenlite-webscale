@@ -13,6 +13,7 @@ import {
 } from "../workerTypes";
 import { worker } from "../workerRef";
 import { composeProgram, LoopMode, isValidMode } from "../compose";
+import { altchaFetch, initAltcha } from "../altcha";
 
 const DEFAULT_CODE = `// rainbow cycle
 r = sin(x * 0.05 + time) * 127 + 128;
@@ -53,6 +54,8 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     return !isNaN(n) && n >= 1 && n <= 1024 ? n : 56;
   });
 
+  // Initialize altcha on mount (no-op when disabled server-side).
+  useEffect(() => { initAltcha(); }, []);
   // Persist mode choices
   useEffect(() => {
     localStorage.setItem(storageKey, mode);
@@ -184,7 +187,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   const onSend = useCallback(async () => {
     setSendStatus("sending…");
     try {
-      const resp = await fetch("/api/send", {
+      const resp = await altchaFetch("/api/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

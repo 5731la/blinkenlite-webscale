@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/5731la/blinkenlite-webscale/internal/altcha"
 	"github.com/5731la/blinkenlite-webscale/internal/api"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
@@ -57,6 +58,8 @@ func main() {
 		apiSrv.SetSender(mgr)
 	}
 
+	altchaOpts := altcha.ConfigFromEnv(cfg.AltchaEnabled, cfg.AltchaPepper, int(cfg.AltchaMaxTime.Seconds()))
+	apiSrv.SetAltcha(altcha.NewMiddleware(altchaOpts, log))
 	srv := &http.Server{
 		Addr:              ":" + itoa(cfg.Port),
 		Handler:           apiSrv.Handler(),
