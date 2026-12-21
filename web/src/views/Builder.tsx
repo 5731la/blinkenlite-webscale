@@ -299,7 +299,7 @@ export function Builder() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [altchaConfigReady, setAltchaConfigReady] = useState(false);
   const altchaPayloadRef = useRef<string | null>(null); // Populated by <altcha-widget> verified event
-  const altchaWidgetRef = useRef<HTMLElement | null>(null); // For programmatic reset()
+  const [altchaWidgetKey, setAltchaWidgetKey] = useState(0); // Incremented to force React remount for fresh challenge
   useEffect(() => {
     fetch("/api/config").then(r => r.json()).then(cfg => {
       if (cfg.altchaEnabled) setAltchaConfigReady(true);
@@ -570,15 +570,11 @@ export function Builder() {
     setAiError(null);
     try {
       const result = await llmGenerate(aiPrompt.trim(), altchaPayloadRef.current);
-      // Clear payload after use (single-use by design)
+      // Clear payload after use (single-use by design) and remount widget for fresh challenge.
       if (altchaPayloadRef.current) {
         altchaPayloadRef.current = null;
       }
-      // Reset the altcha widget so user can solve a fresh challenge for next generation.
-      const widget = altchaWidgetRef.current as (HTMLElement & { reset?: () => void }) | null;
-      if (widget && typeof widget.reset === "function") {
-        widget.reset();
-      }
+      setAltchaWidgetKey(k => k + 1);
       if (result.error) {
         setAiError(result.error);
       } else if (result.code) {
@@ -752,9 +748,9 @@ export function Builder() {
                 solves PoW in a Web Worker, fires 'verified' event with payload. */}
             {altchaConfigReady && (
               <altcha-widget
+                key={altchaWidgetKey}
                 ref={(el: HTMLElement | null) => {
                   if (el) {
-                    altchaWidgetRef.current = el;
                     el.addEventListener("verified", (e: Event) => {
                       const detail = (e as CustomEvent).detail;
                       altchaPayloadRef.current = detail?.payload || null;
