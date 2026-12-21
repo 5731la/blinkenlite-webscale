@@ -94,7 +94,6 @@ func (m *Middleware) VerifyPayload(payloadJSON string) error {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return fmt.Errorf("altcha: invalid payload JSON: %w", err)
 	}
-	m.log.Info("altcha verify: challenge params", "algorithm", p.Challenge.Parameters.Algorithm, "keySig", len(p.Challenge.Parameters.KeySignature) > 0, "sig", len(p.Challenge.Signature) > 0, "counter", p.Solution.Counter, "derivedKeyLen", len(p.Solution.DerivedKey))
 	result, err := altcha.VerifySolution(altcha.VerifySolutionOptions{
 		Challenge:               p.Challenge,
 		Solution:                p.Solution,
@@ -103,17 +102,9 @@ func (m *Middleware) VerifyPayload(payloadJSON string) error {
 		DeriveKey:               altcha.DeriveKeyPBKDF2(),
 	})
 	if err != nil {
-		m.log.Error("altcha verify error", "err", err)
 		return fmt.Errorf("altcha: verify error: %w", err)
 	}
-	if result.InvalidSignature != nil && *result.InvalidSignature {
-		m.log.Warn("altcha verify: invalid signature")
-	}
-	if result.InvalidSolution != nil && *result.InvalidSolution {
-		m.log.Warn("altcha verify: invalid solution")
-	}
 	if !result.Verified {
-		m.log.Warn("altcha verify: not verified", "expired", result.Expired, "invalidSig", result.InvalidSignature, "invalidSol", result.InvalidSolution)
 		return errors.New("altcha: proof-of-work not verified")
 	}
 	return nil
