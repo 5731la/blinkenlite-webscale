@@ -341,9 +341,20 @@ export function Builder() {
         case "draw": {
           const ctx = ctxRef.current;
           if (!ctx) break;
-          const img = ctx.createImageData(msg.width, msg.height);
-          img.data.set(new Uint8ClampedArray(msg.data));
-          ctx.putImageData(img, 0, 0);
+          // Worker renders in W×H grid; flatten row-major into 1D strip.
+          // Each LED index maps to one column in the output canvas.
+          const totalPixels = msg.width * msg.height;
+          const outImg = ctx.createImageData(stripLen, 24);
+          const src = new Uint8ClampedArray(msg.data);
+          for (let i = 0; i < stripLen && i < totalPixels; i++) {
+            const srcOff = i * 4;
+            const dstOff = i * 4; // Single row, so y=0 only
+            outImg.data[dstOff] = src[srcOff];         // R
+            outImg.data[dstOff + 1] = src[srcOff + 1]; // G
+            outImg.data[dstOff + 2] = src[srcOff + 2]; // B
+            outImg.data[dstOff + 3] = 255;             // A
+          }
+          ctx.putImageData(outImg, 0, 0);
           break;
         }
         case "parsed":
