@@ -223,17 +223,30 @@ reinvent":
 **Composite programs.** A *pattern* is an anarchy program authored in 2D space
 (vars `x ∈ [0,W)`, `y ∈ [0,H)`; writes `r,g,b`). The site composes it with a
 generated **wrapper prologue** into a standalone anarchy program whose free
-variable is the flat LED index `X ∈ [0, 1032)`:
+variable is the flat LED index `x ∈ [0, 1032)` — lowercase, because `x` is the
+one runtime identifier the CLI registers and sets per pixel
+(`blinkenlite-cli/src/anarchy.rs:38-54`; there is no `X` in the language). The
+prologue computes the mode transform and **overwrites `x`/`y` in place**, so
+the pattern body below reads mapped coordinates unchanged:
 
 ```
-// generated prologue per selected mode:
-ROW  = X / W;                 // integer division → row in virtual grid
-COL  = X - ROW * W;           // column within row
-OFF  = (time * speed) % W;    // scroll offset
-SHIM = abs(((time * speed) % (2*W)) - W);  // triangle wave 0..W
-// then X_, Y_ defined per mode; pattern statements run against X_, Y_,
-// time, random and write r,g,b.
+// generated prologue per selected mode (all via existing ops):
+ROW  = (x / W) & 1023;      // floor(x/W): there is no floor(), but the `&`
+                            // operator casts f32→u32 (Rust truncation),
+                            // yielding the integer part
+COL  = x - ROW * W;         // x mod W
+OFF  = (time * speed) % W;                  // scroll offset (fractional OK:
+                                            // smooth sub-pixel scrolling)
+SHIM = abs(((time * speed) % (W * 2)) - W); // triangle wave 0..W
+x = <mode expression in ROW/COL/OFF/SHIM>;  // shadow the runtime vars…
+y = ROW;                                    // …so the pattern sees mapped coords
+// pattern statements then run against x, y, time, random, writing r,g,b
 ```
+
+Notes: mask 1023 covers quotients up to 1031 (max useful W ≈ 1031); composition
+validates `1 ≤ W ≤ 1024`. All intermediates stay non-negative by construction
+(bitwise ops cast through u32; negatives would wrap — the mode table guarantees
+non-negative operands).
 
 Mode table (all expressible with existing language ops — `/ % ** sqrt abs sin
 cos`, integer comparison; verified against `anarchy.pest` + evaluator):
@@ -253,7 +266,7 @@ fractional last row repeats, documented and harmless). `H = ceil(1032/W)`.
   the CLI uses. Sending = spawn the CLI on the composed file. No new runtime,
   no interpreter port.
 - Preview parity is exact: the browser runs the *same composed program* through
-  the same wasm module; the preview canvas maps LED index → `x=X%W, y=X/W`,
+  the same wasm module; the preview canvas maps LED index → `x=x%W, y=x/W`,
   i.e. the 2D authoring view of the identical computation the device sees.
   Preview ≡ device output by construction, so "scroll left" means the same
   thing in both.
