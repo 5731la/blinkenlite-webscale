@@ -221,49 +221,58 @@ export function Builder() {
 
 
 
-  // Canvas context init — show strip as HORIZONTAL line (width = display px, height = 1 row)
+  // Canvas context init — horizontal multi-row strip (wide rows, few tall)
   useEffect(() => {
     const c = canvasRef.current;
     if (!c) return;
-    // Horizontal strip: map STRIP_WIDTH LEDs to ~800px max display width
-    const displayWidth = Math.min(STRIP_WIDTH, 800);
-    c.width = displayWidth;
-    c.height = 1;
+    // Preview cols controls LEDs-per-row; rows = ceil(STRIP_WIDTH / previewCols)
+    c.width = previewCols;
+    c.height = Math.ceil(STRIP_WIDTH / previewCols);
     ctxRef.current = c.getContext("2d");
     redrawCanvas();
   }, [previewCols]);
 
-  // Redraw the painted state on canvas as a horizontal line
+  // Redraw painted state as horizontal multi-row grid
   const redrawCanvas = useCallback(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
-    const displayWidth = Math.min(STRIP_WIDTH, 800);
-    const img = ctx.createImageData(displayWidth, 1);
+    const img = ctx.createImageData(previewCols, Math.ceil(STRIP_WIDTH / previewCols));
     const leds = paintRef.current.leds;
     
-    for (let x = 0; x < displayWidth; x++) {
-      // Map display x back to LED index via proportional scaling
-      const ledIdx = Math.floor((x / displayWidth) * STRIP_WIDTH);
-      if (ledIdx >= STRIP_WIDTH) continue;
-      const ledOff = ledIdx * 3;
-      const imgOff = x * 4;
-      img.data[imgOff] = leds[ledOff];
-      img.data[imgOff + 1] = leds[ledOff + 1];
-      img.data[imgOff + 2] = leds[ledOff + 2];
-      img.data[imgOff + 3] = 255;
+    for (let y = 0; y < img.height; y++) {
+      for (let x = 0; x < img.width; x++) {
+        const ledIdx = y * previewCols + x;
+        if (ledIdx >= STRIP_WIDTH) {
+          // Off-strip padding: dark gray
+          const off = (y * img.width + x) * 4;
+          img.data[off] = 20;
+          img.data[off + 1] = 20;
+          img.data[off + 2] = 20;
+          img.data[off + 3] = 255;
+          continue;
+        }
+        const ledOff = ledIdx * 3;
+        const imgOff = (y * img.width + x) * 4;
+        img.data[imgOff] = leds[ledOff];
+        img.data[imgOff + 1] = leds[ledOff + 1];
+        img.data[imgOff + 2] = leds[ledOff + 2];
+        img.data[imgOff + 3] = 255;
+      }
     }
     ctx.putImageData(img, 0, 0);
   }, [previewCols]);
 
-  // Handle mouse/touch painting on horizontal strip
+  // Handle mouse/touch painting on horizontal multi-row grid
   const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
     
-    // Map click position to LED index proportionally
-    const relX = e.clientX - rect.left;
-    const fracX = relX / rect.width;
-    const ledIdx = Math.floor(fracX * STRIP_WIDTH);
+    // Map click to LED index via row-major grid coordinates
+    const scaleX = previewCols / rect.width;
+    const scaleY = Math.ceil(STRIP_WIDTH / previewCols) / rect.height;
+    const px = Math.floor((e.clientX - rect.left) * scaleX);
+    const py = Math.floor((e.clientY - rect.top) * scaleY);
+    const ledIdx = py * previewCols + px;
     
     if (ledIdx < 0 || ledIdx >= STRIP_WIDTH) return;
     
