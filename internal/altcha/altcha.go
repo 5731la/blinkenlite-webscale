@@ -56,7 +56,7 @@ func NewMiddleware(opts Options, log *slog.Logger) *Middleware {
 		opts.MaxTimeSec = 60
 	}
 	if opts.Algorithm == "" {
-		opts.Algorithm = "PBKDF2-SHA256"
+		opts.Algorithm = "PBKDF2/SHA-256"
 	}
 	return &Middleware{opts: opts, log: log}
 }
