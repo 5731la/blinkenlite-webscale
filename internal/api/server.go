@@ -10,6 +10,7 @@ import (
 
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
+	"github.com/5731la/blinkenlite-webscale/internal/sender"
 )
 
 // Server holds shared dependencies for the API handlers.
@@ -18,7 +19,8 @@ type Server struct {
 	log    *slog.Logger
 	start  time.Time
 	static fs.FS
-	store  *db.Store // nil until DB is wired (phase 3); handlers degrade gracefully
+	store  *db.Store
+	mgr    *sender.Manager // nil until wired by main; handlers degrade gracefully
 }
 
 // New builds the Server. static should be the embedded frontend FS.
@@ -35,6 +37,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.registerPresetRoutes(mux)
+	s.registerSendRoutes(mux)
 
 	// Static frontend (SPA fallback to index.html for unknown paths).
 	mux.Handle("/", spaHandler(s.static))

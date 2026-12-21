@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"github.com/5731la/blinkenlite-webscale/internal/api"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
+	"github.com/5731la/blinkenlite-webscale/internal/sender"
 	"github.com/5731la/blinkenlite-webscale/internal/web"
 )
 
@@ -45,9 +47,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	apiSrv := api.New(cfg, log, static)
+	apiSrv.SetStore(db.NewStore(pool))
+
+	mgr, mgrErr := sender.NewManager(cfg.BlinkenliteCLI, cfg.DataDir, cfg.MaxConcurrentSends, cfg.DeviceAddr)
+	if mgrErr != nil {
+		log.Warn("sender unavailable (device sends disabled)", "err", mgrErr)
+	} else {
+		defer mgr.Cleanup()
+		apiSrv.SetSender(mgr)
+	}
+
 	srv := &http.Server{
 		Addr:              ":" + itoa(cfg.Port),
-		Handler:           api.New(cfg, log, static).Handler(),
+		Handler:           apiSrv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
@@ -89,4 +102,11 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
+}
+
+// buildHandler constructs the API Server with all dependencies attached.
+func buildHandler(cfg *config.Config, log *slog.Logger, static fs.FS, store *db.Store) http.Handler {
+	srv := api.New(cfg, log, static)
+	srv.SetStore(store)
+	return srv.Handler()
 }
