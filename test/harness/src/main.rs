@@ -150,7 +150,7 @@ fn location_from_err(err: &anarchy_core::LanguageError) -> String {
 }
 
 fn location_from_parse_err(err: &anarchy_core::ParseError) -> String {
-    use pest::error::LineColLocation;
+    use anarchy_core::pest::error::LineColLocation;
     match err {
         anarchy_core::ParseError::LanguageError(le) => location_from_lang_err(le),
         anarchy_core::ParseError::PestError(pe) => match &pe.line_col {
