@@ -5,3 +5,5 @@ dist/
 bin/
 data/
 internal/web/dist/
+vendor-snapshots/
+test/harness/target/

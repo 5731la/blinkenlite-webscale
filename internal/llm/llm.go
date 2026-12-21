@@ -81,7 +81,7 @@ type openAIGen struct{ opts Options }
 
 // systemPrompt is the full anarchy-language contract handed to the model as
 // the system message on every generation request. It must stay accurate: it
-// mirrors vendor-snapshots/anarchy/anarchy_core/src/lib.rs and anarchy.pest.
+// mirrors anarchy_core/src/lib.rs and anarchy.pest from https://github.com/Mstrodl/anarchy (pinned SHA in deploy/Containerfile).
 const systemPrompt = `You write programs in "anarchy", a small, purely numeric shader-like language for WS2812B LED strips. The host hardware has 1032 individually addressable LEDs whose colors are imprecise (greens run dim and hue-shifted; brown/dark-orange tones are effectively impossible), so favor saturated primaries, wide spacing between adjacent color steps, and high contrast over subtle gradients or muted palettes.
 
 EXECUTION MODEL (most important):
