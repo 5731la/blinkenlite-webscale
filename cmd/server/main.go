@@ -13,6 +13,7 @@ import (
 
 	"github.com/5731la/blinkenlite-webscale/internal/api"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
+	"github.com/5731la/blinkenlite-webscale/internal/db"
 	"github.com/5731la/blinkenlite-webscale/internal/web"
 )
 
@@ -28,6 +29,19 @@ func main() {
 	static, err := web.Dist()
 	if err != nil {
 		log.Error("embed assets", "err", err)
+		os.Exit(1)
+	}
+
+	dbCtx, dbCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer dbCancel()
+	pool, err := db.Open(dbCtx, cfg.DatabaseURL)
+	if err != nil {
+		log.Error("database", "err", err)
+		os.Exit(1)
+	}
+	defer pool.Close()
+	if err := db.Migrate(dbCtx, pool); err != nil {
+		log.Error("migrations", "err", err)
 		os.Exit(1)
 	}
 
