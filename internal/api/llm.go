@@ -106,15 +106,49 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 	return "", attempts, fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
 }
 
-// validateAnarchy performs a lightweight structural check on generated
-// programs: balanced delimiters, plausible statement text, at least one r/g/b
-// assignment, and no obviously foreign syntax. It deliberately does NOT run a
-// full parse — request-time latency rules that out — so it only catches the
-// gross failure modes a small model tends to produce.
+// validateAnarchy performs structural checks on generated programs AND detects
+// common anachronisms where models emit JavaScript/C/Python instead of anarchy.
+// Returns a descriptive error message that teaches the model what went wrong.
 func validateAnarchy(code string) error {
 	src := stripAnarchyComments(code)
+
+	// Detect JS/C keywords that never appear in valid anarchy
+	jsKeywords := []string{"var ", "let ", "const ", "function(", "return null", "return false", "return true", "console.", "print(", "echo ", "int ", "float ", "double ", "str ", "bool "}
+	for _, kw := range jsKeywords {
+		if strings.Contains(src, kw) {
+			return fmt.Errorf("anarchy has no '%s' keyword or construct. Anarchy variables are declared implicitly by first assignment (no var/let/const). Functions use 'function name(a,b){...}'. Use only decimal numbers and float arithmetic.", strings.TrimSpace(kw))
+		}
+	}
+
+	// Detect hex/scientific/exponent literals
+	for i := range len(src) {
+		if src[i] == 'x' && i > 0 && (src[i-1] == '0') {
+			return fmt.Errorf("hex literals (0x...) are not part of anarchy. Use only decimal numbers: 42, 0.5, 255.0")
+		}
+		if src[i] == 'e' || src[i] == 'E' {
+			// Check if preceded by digit+dot/digit and followed by digit/+/-
+			j := i - 1
+			for j >= 0 && ((src[j] >= '0' && src[j] <= '9') || src[j] == '.') {
+				j--
+			}
+			k := i + 1
+			if k < len(src) && ((src[k] >= '0' && src[k] <= '9') || src[k] == '+' || src[k] == '-') {
+				return fmt.Errorf("scientific notation (1e3, 2.5e-4) is not part of anarchy. Write out full decimal numbers instead")
+			}
+		}
+	}
+
+	// Balanced delimiter check with context-aware error reporting
 	depthParen, depthBrace, depthBracket := 0, 0, 0
-	for i := 0; i < len(src); i++ {
+	lastLine := 1
+	colOnLine := 0
+	for i := range len(src) {
+		if src[i] == '\n' {
+			lastLine++
+			colOnLine = 0
+			continue
+		}
+		colOnLine++
 		switch src[i] {
 		case '(':
 			depthParen++
@@ -129,20 +163,21 @@ func validateAnarchy(code string) error {
 		case ']':
 			depthBracket--
 		case '\'', '"':
-			return fmt.Errorf("string literals are not part of anarchy (unexpected %c at byte %d)", src[i], i)
+			return fmt.Errorf("line %d col %d: string literals ('...' or \"...\") do not exist in anarchy. All values are numeric floats.", lastLine, colOnLine)
 		}
 		if depthParen < 0 || depthBrace < 0 || depthBracket < 0 {
-			return fmt.Errorf("unbalanced delimiter near byte %d", i)
+			return fmt.Errorf("line %d col %d: unbalanced closing delimiter (%d parens, %d braces, %d brackets remaining). Check your parentheses/braces around this point.", lastLine, colOnLine, depthParen, depthBrace, depthBracket)
 		}
 	}
 	if depthParen != 0 || depthBrace != 0 || depthBracket != 0 {
-		return fmt.Errorf("unbalanced delimiters: %d unclosed '(' , %d '{' , %d '['", depthParen, depthBrace, depthBracket)
+		return fmt.Errorf("unclosed delimiters at end of program: %d '(' , %d '{' , %d '[' still open. Every opening needs a matching close before the program ends.", depthParen, depthBrace, depthBracket)
 	}
+
 	if !hasChannelAssignments(src) {
-		return errors.New("program must assign colors: include assignments to r, g, and b (e.g. r=255.0; g=0.0; b=0.0;)")
+		return errors.New("program must assign r, g, AND b somewhere. Add lines like: r = 255.0; g = 128.0; b = 0.0; near the end of the program.")
 	}
 	if !hasAnarchyStatement(src) {
-		return errors.New("no recognizable anarchy statements found (expected patterns like 'r=...;', 'if (...)', 'repeat(...until N)', 'function ...')")
+		return errors.New("no recognizable anarchy statements found. Valid forms: 'name = expr;', 'if (cond) { ... }', 'repeat(i until N) { ... }', 'function name(a) { return expr; }'. Assignments always end with semicolons.")
 	}
 	return nil
 }

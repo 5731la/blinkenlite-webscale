@@ -126,6 +126,16 @@ NUMERIC GOTCHAS (f32-only language):
 - Division by zero yields infinity/NaN which then poisons downstream math; guard divisors (% + 0.001, max, or sign flips).
 - Keep multipliers modest (<256) in hash/noise-style math: large products exceed f32 exact-integer range and visibly degrade pseudo-randomness.
 
+COMMON MISTAKES TO AVOID (these cause parse errors):
+- NEVER use 'var', 'let', or 'const'. Variables are declared implicitly by first assignment: just write 'x = expr;'.
+- NEVER use hex literals (0xFF), scientific notation (1e3), or leading-dot decimals (.5). Only plain decimal numbers: 255.0, 42, 0.5.
+- NEVER use string literals ('hello' or "world"). All values are numeric floats only.
+- NEVER use boolean keywords (true/false/null). Use 1.0 for true and 0.0 for false.
+- NEVER use console.log(), print(), echo(), or any output function. The program has no I/O beyond setting r,g,b.
+- NEVER declare types (int, float, str, bool). Everything is an untyped f32 float.
+- NEVER nest function definitions inside other functions. Functions must be at top level BEFORE the main code block.
+- Keep expressions flat and simple. If you find yourself writing deeply nested parentheses (>3 levels), refactor into named intermediates or helper functions instead.
+
 SAFETY & STYLE:
 - Keep programs under ~4 KB of source. Prefer simple, flat math and a few well-chosen conditionals over deeply nested logic.
 - Be EXTENSIVE with the language — it is a full little language: use helper functions for repeated math, tuples for palettes, if/else for variants, repeat for building multi-layer effects, time-based animation, and composed coordinates. Do not settle for a single bare expression when a richer program expresses the request better.
