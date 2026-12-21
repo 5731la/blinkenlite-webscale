@@ -298,13 +298,12 @@ func validateAnarchy(code string) error {
 			return fmt.Errorf("hex literals (0x...) are not part of anarchy. Use only decimal numbers: 42, 0.5, 255.0")
 		}
 		if src[i] == 'e' || src[i] == 'E' {
-			// Check if preceded by digit+dot/digit and followed by digit/+/-
-			j := i - 1
-			for j >= 0 && ((src[j] >= '0' && src[j] <= '9') || src[j] == '.') {
-				j--
-			}
+			// Must be preceded by a digit or dot (part of numeric literal) AND
+			// followed by digit/+/- to be scientific notation. Variable names
+			// like e0, e1, sstep, breath must NOT trigger this.
+			hasLeadingNum := i > 0 && ((src[i-1] >= '0' && src[i-1] <= '9') || src[i-1] == '.')
 			k := i + 1
-			if k < len(src) && ((src[k] >= '0' && src[k] <= '9') || src[k] == '+' || src[k] == '-') {
+			if hasLeadingNum && k < len(src) && ((src[k] >= '0' && src[k] <= '9') || src[k] == '+' || src[k] == '-') {
 				return fmt.Errorf("scientific notation (1e3, 2.5e-4) is not part of anarchy. Write out full decimal numbers instead")
 			}
 		}
