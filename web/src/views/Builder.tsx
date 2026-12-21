@@ -696,7 +696,7 @@ export function Builder() {
             <button onClick={() => sendFeedback(1)} disabled={!lastGenContext || feedbackSent === "up"} title="Good output">
               👍
             </button>
-            <button onClick={() => { sendFeedback(-1); setShowComment(true); }} disabled={!lastGenContext || feedbackSent === "down"} title="Bad output">
+            <button onClick={() => setShowComment(true)} disabled={!lastGenContext || feedbackSent === "down"} title="Bad output">
               👎
             </button>
             {feedbackSent && <span className="hint">{feedbackSent === "up" ? "Thanks!" : "Noted."}</span>}
@@ -704,7 +704,7 @@ export function Builder() {
               <textarea
                 value={feedbackComment}
                 onChange={e => setFeedbackComment(e.target.value)}
-                onBlur={() => { if (feedbackComment.trim()) sendFeedback(feedbackSent === "down" ? -1 : 1); }}
+                onBlur={() => sendFeedback(-1)}
                 placeholder="What could be improved? (optional)"
                 rows={2}
                 style={{ flex: "1 1 200px", minWidth: "180px", fontFamily: "inherit", fontSize: "0.8em", resize: "vertical" }}
