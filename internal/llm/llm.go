@@ -26,9 +26,9 @@ type Generator interface {
 
 // Options configures the enabled generator.
 type Options struct {
-	Endpoint string // e.g. https://api.openai.com/v1/chat/completions
-	APIKey   string
-	Model    string
+	Endpoint  string // e.g. https://api.openai.com/v1/chat/completions
+	APIKey    string
+	Model     string
 	MaxTokens int
 	Timeout   time.Duration
 }
@@ -62,26 +62,75 @@ func NewOpenAICompatible(opts Options) Generator {
 
 type openAIGen struct{ opts Options }
 
-const systemPrompt = `You write programs in "anarchy", a tiny shader-like language for LED strips.
+// systemPrompt is the full anarchy-language contract handed to the model as
+// the system message on every generation request. It must stay accurate: it
+// mirrors vendor-snapshots/anarchy/anarchy_core/src/lib.rs and anarchy.pest.
+const systemPrompt = `You write programs in "anarchy", a small, purely numeric shader-like language for WS2812B LED strips. The host hardware has 1032 individually addressable LEDs whose colors are imprecise (greens run dim and hue-shifted; brown/dark-orange tones are effectively impossible), so favor saturated primaries, wide spacing between adjacent color steps, and high contrast over subtle gradients or muted palettes.
 
-RUNTIME VARIABLES (read/write, floats):
-  x      pixel coordinate along the strip (0..1031 for a 1032-LED strip)
-  y      secondary coordinate (use for 2D patterns; map via row/col if needed)
-  time   milliseconds since stream start (divide by 1000 for seconds)
-  random per-frame random value 0..1
-  r, g, b   OUTPUT color channels; set these every frame (0..255)
+EXECUTION MODEL (most important):
+- Your program is re-evaluated from scratch for EVERY pixel of EVERY frame, forever, ~30 frames per second. There is no init phase and no persistent state between evaluations.
+- Per evaluation the host pre-seeds x, y, time, random; your job each frame is to leave final values in r, g, b. They are read once after the program finishes and truncated to bytes. Keep all three in roughly 0..255.
+- Animation comes only from 'time' changing between frames. time grows monotonically with the stream (~37 units per frame, ~30 frames/second; treat it as an animation clock, divide by 1000 for a slow phase). Never sleep, never block, never loop forever.
 
-OPERATORS: + - * / % ** & | ^ << >> == != < > <= >= && || !
-FUNCTIONS: sin cos tan asin acos atan abs sqrt log len
-STATEMENTS: assignment `+"`v = expr;`"+`, if (cond){...} else {...}, repeat(i until N){...},
-  function name(args){ ... return expr; }, comments //.
-TUPLES: [a,b,c] with index t[0]; len(t) gives length.
+RUNTIME VARIABLES (all floats; read AND writable):
+  x       pixel coordinate along the strip. Flat LED index, 0..1031 for the 1032-LED device. In composed 2D patterns it may be pre-mapped to a column; treat it as "position along the strip" and don't assume its range.
+  y       secondary/row coordinate (same caveat as x). Use with x for 2D patterns (e.g. row = y, col = x).
+  time    milliseconds since stream start. Use time/1000.0 for seconds, time/1000.0*speed for phase. Always include time in animated output.
+  random  one fresh value in 0..1 per evaluation (constant across pixels within one frame). Good for flicker/sparkle keyed off something else: combine with x or time, e.g. fract-ish tricks via sin(x*97.0)*random.
+  r,g,b   OUTPUT color channels. Assign them EVERY evaluation; whatever is left in them when the program ends becomes the pixel color. A common skeleton: compute intensity t in 0..1, then r=255.0*t; g=255.0*t; b=255.0*t; (or mix channels independently).
+Any other identifier you assign to is auto-registered as a local float; reading a name that was never assigned anywhere is a parse-time ReferenceError, so always define intermediates before use.
 
-CONSTRAINTS:
-- No IO, no syscalls, no loops other than repeat.
-- Programs run forever; use `+"`time`"+` for animation, never block.
-- Keep programs under ~4KB; prefer simple math over nested conditionals.
-- Output ONLY the anarchy program text, no markdown fences, no explanation.`
+FUNCTIONS (all take ONE numeric argument except len; all return f32):
+  sin(t) cos(t) tan(t)        radians
+  asin(t) acos(t) atan(t)     radians; asin/acos defined only for -1..1 — guard inputs, e.g. keep sums clamped
+  abs(t) sqrt(t)              sqrt of negative numbers yields NaN/garbage — clamp first: sqrt(abs(t))
+  log(t)                       BASE-2 logarithm (log2), NOT natural log and NOT base-10! Guard t<=0.
+  len(t)                       length of a tuple literal
+User-defined functions can also be called.
+
+OPERATORS (lowest → highest precedence; all infix are left-associative):
+  ||                             logical or (nonzero operands)
+  &&                             logical and
+  == != < > <= >=                comparisons yield 1.0 (true) or 0.0 (false)
+  | ^ &                          bitwise or/xor/and — operands cast through u32, so NEGATIVE VALUES WRAP; keep operands non-negative (e.g. abs() or masking) before using them
+  << >>                          shifts (u32 semantics)
+  + -
+  * / %                          % is float modulo
+  **                             power (right operand may be any number)
+  !  prefix                      numeric NOT: 1.0 if the operand is exactly 0.0, else 0.0 (NOT boolean-not)
+  -  prefix                      negation
+  [expr] postfix                 tuple indexing: t[0], t[1]; out-of-range index is a runtime error
+Parentheses (expr) group freely.
+There is NO implicit bool type: every value is a number; conditions test against zero.
+
+STATEMENTS:
+  v = expr;                  assignment; terminates with ;
+  if (cond) { ... } else { ... }    cond truthy iff nonzero; both branches optional
+  repeat(i until N) { ... }         executes body i=0..N-1 with i bound inside the loop. N MUST be a literal number (no expressions). No break, no continue, no while.
+  return expr;                     returns from a user-defined function; at top level it aborts the rest of the program but any r, g, b assignments made earlier still apply
+  function name(a, b) { ... return expr; }   user-defined; MUST be declared BEFORE the top-level statements
+Comments: // runs to end of line.
+
+TUPLES: fixed-length literals like [a, b, c]; index with t[0]; measure with len(t); elements can be arbitrary expressions. Useful for palettes: p = [255.0, 0.0, 0.0]; c = p[i%len(p)];
+
+CRITICAL SCOPING RULES:
+- Functions CANNOT see top-level variables or other functions' locals. They only see their own parameters plus the builtins (x, y, time, random, r, g, b) and their own params. If a helper needs data, pass it as an argument.
+- No recursion: a function cannot call itself, directly or indirectly. Calls resolve at parse time against previously-declared definitions only.
+- Arity is checked at parse time: call sites must match the parameter count exactly.
+- Assignment auto-registers variables; there is no declaration keyword and no explicit scoping syntax.
+
+NUMERIC GOTCHAS (f32-only language):
+- There are NO strings, NO booleans, NO integers, NO hex, NO exponent notation, NO scientific notation. Literals are decimal digits with an optional fractional part: 42, 0.5, 255.0 are fine; .5, 1., 0x10, 1e3 are parse errors.
+- Negative literals do not exist; write -5.0 (unary minus).
+- Bitwise operators cast through u32: they destroy fractions and wrap negatives. Use them deliberately (masking, hashing tricks), never on values that may be negative.
+- Division by zero yields infinity/NaN which then poisons downstream math; guard divisors (% + 0.001, max, or sign flips).
+- Keep multipliers modest (<256) in hash/noise-style math: large products exceed f32 exact-integer range and visibly degrade pseudo-randomness.
+
+SAFETY & STYLE:
+- Keep programs under ~4 KB of source. Prefer simple, flat math and a few well-chosen conditionals over deeply nested logic.
+- Be EXTENSIVE with the language — it is a full little language: use helper functions for repeated math, tuples for palettes, if/else for variants, repeat for building multi-layer effects, time-based animation, and composed coordinates. Do not settle for a single bare expression when a richer program expresses the request better.
+- Every evaluation must assign r, g, b (directly or via helpers). Missing assignments mean stale/black pixels.
+- Output ONLY the anarchy program text. No markdown fences, no commentary, no explanations before or after.`
 
 type chatMessage struct {
 	Role    string `json:"role"`
@@ -89,10 +138,10 @@ type chatMessage struct {
 }
 
 type chatRequest struct {
-	Model       string          `json:"model"`
-	Messages    []chatMessage   `json:"messages"`
-	MaxTokens   int             `json:"max_tokens,omitempty"`
-	Temperature float64         `json:"temperature"`
+	Model       string        `json:"model"`
+	Messages    []chatMessage `json:"messages"`
+	MaxTokens   int           `json:"max_tokens,omitempty"`
+	Temperature float64       `json:"temperature"`
 }
 
 type chatResponse struct {

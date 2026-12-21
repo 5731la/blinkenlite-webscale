@@ -11,20 +11,22 @@ import (
 	"github.com/5731la/blinkenlite-webscale/internal/altcha"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
+	"github.com/5731la/blinkenlite-webscale/internal/llm"
 	"github.com/5731la/blinkenlite-webscale/internal/ratelimit"
 	"github.com/5731la/blinkenlite-webscale/internal/sender"
 )
 
 // Server holds shared dependencies for the API handlers.
 type Server struct {
-	cfg    *config.Config
-	log    *slog.Logger
-	start  time.Time
-	static fs.FS
-	store  *db.Store
+	cfg         *config.Config
+	log         *slog.Logger
+	start       time.Time
+	static      fs.FS
+	store       *db.Store
 	mgr         *sender.Manager
 	altcha      *altcha.Middleware
 	rateLimiter *ratelimit.Limiter
+	gen         llm.Generator
 }
 
 // New builds the Server. static should be the embedded frontend FS.
@@ -48,6 +50,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.registerPresetRoutes(mux)
 	s.registerSendRoutes(mux)
+	s.registerLLMRoutes(mux)
 	if s.altcha != nil {
 		mux.HandleFunc("GET /api/altcha/challenge", s.altcha.Handler())
 	}

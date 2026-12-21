@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../router";
 import { worker } from "../workerRef";
 import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
+import { llmGenerate } from "../api";
 
 type RGB = [number, number, number];
 
@@ -269,6 +270,9 @@ export function Builder() {
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   // Regenerate code when inputs change
   useEffect(() => {
@@ -482,6 +486,26 @@ export function Builder() {
     renderPreview();
   }, [redrawCanvas, renderPreview]);
 
+  // AI generation: send prompt to LLM, preload result into Builder
+  const handleAIGenerate = useCallback(async () => {
+    if (!aiPrompt.trim() || aiLoading) return;
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const result = await llmGenerate(aiPrompt.trim());
+      if (result.error) {
+        setAiError(result.error);
+      } else if (result.code) {
+        setGeneratedCode(result.code);
+        setParseError(null);
+      }
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Generation failed");
+    } finally {
+      setAiLoading(false);
+    }
+  }, [aiPrompt, aiLoading]);
+
   return (
     <div className="app">
       <nav className="toolbar">
@@ -585,6 +609,21 @@ export function Builder() {
               Apply FastLED TypicalLEDStrip correction
             </label>
             <p className="hint">Compensates WS2812B green deficiency (R:255 G:176 B:240 reference).</p>
+          </fieldset>
+          <fieldset>
+            <legend>AI Generate</legend>
+            <textarea
+              value={aiPrompt}
+              onChange={e => setAiPrompt(e.target.value)}
+              placeholder="Describe what you want..."
+              rows={3}
+              style={{ width: "100%", resize: "vertical", fontSize: "0.85em" }}
+            />
+            <button onClick={handleAIGenerate} disabled={aiLoading || !aiPrompt.trim()} style={{ marginTop: "0.4rem" }}>
+              {aiLoading ? "Generating…" : "✨ Generate"}
+            </button>
+            {aiError && <p className="errorBanner" style={{ marginTop: "0.4rem" }}>{aiError}</p>}
+            <p className="hint">Describe the animation you want; results load into the preview for tuning.</p>
           </fieldset>
           <fieldset>
             <legend>Actions</legend>

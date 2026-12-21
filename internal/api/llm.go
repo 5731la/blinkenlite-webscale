@@ -1,0 +1,219 @@
+// LLM prompt-to-code API: POST /api/llm/generate accepts a natural-language
+// prompt, asks the configured generator for an anarchy program, validates it
+// structurally, and retries with error feedback appended until it passes or
+// maxRetries is exhausted. Altcha is applied globally by Server.Handler's
+// Wrap(), so no per-route proof-of-work wiring lives here.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/5731la/blinkenlite-webscale/internal/llm"
+)
+
+const (
+	// llmMaxRetries is the number of generation attempts before giving up.
+	llmMaxRetries = 5
+	// llmMaxPromptBytes bounds user input; generation cost scales with it.
+	llmMaxPromptBytes = 8 << 10
+	// llmMaxCodeBytes matches sender.MaxCodeBytes: generated code destined
+	// for the send path can never exceed it anyway.
+	llmMaxCodeBytes = 64 << 10
+)
+
+// SetGenerator attaches the LLM generator after construction (called by main).
+func (s *Server) SetGenerator(g llm.Generator) { s.gen = g }
+
+type llmGenerateRequest struct {
+	Prompt string `json:"prompt"`
+}
+
+func (s *Server) registerLLMRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/llm/generate", s.handleLLMGenerate)
+}
+
+func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
+	if s.gen == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "LLM mode is not configured"})
+		return
+	}
+	var req llmGenerateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, llmMaxPromptBytes)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+	prompt := strings.TrimSpace(req.Prompt)
+	if prompt == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "prompt is required"})
+		return
+	}
+
+	code, err := generateWithRetry(r.Context(), s.gen, prompt, llmMaxRetries)
+	if err != nil {
+		s.log.Error("llm generation failed", "err", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"code": code})
+}
+
+// generateWithRetry calls gen.Generate repeatedly until it returns code that
+// passes structural validation, retrying up to maxRetries times. On each
+// failed attempt the reason is re-sent to the model alongside the previous
+// output so it can self-correct. The last transport/validation error is
+// returned if every attempt fails.
+func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, maxRetries int) (string, error) {
+	userMsg := prompt
+	var lastErr error
+	for range maxRetries {
+		code, err := gen.Generate(ctx, userMsg)
+		if err != nil {
+			lastErr = err
+			// Transport failure: no code to feed back, but retry anyway.
+			continue
+		}
+		if verr := validateAnarchy(code); verr == nil {
+			if len(code) > llmMaxCodeBytes {
+				lastErr = fmt.Errorf("generated code exceeds %d bytes", llmMaxCodeBytes)
+			} else {
+				return code, nil
+			}
+		} else {
+			lastErr = verr
+		}
+		// Feed the failure back into the next attempt.
+		userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v]\nPrevious output:\n%s\n\nRegenerate the program fixing the issue. Output ONLY the corrected anarchy program.", prompt, lastErr, code)
+	}
+	if lastErr == nil {
+		lastErr = errors.New("generation produced no valid program")
+	}
+	return "", fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
+}
+
+// validateAnarchy performs a lightweight structural check on generated
+// programs: balanced delimiters, plausible statement text, at least one r/g/b
+// assignment, and no obviously foreign syntax. It deliberately does NOT run a
+// full parse — request-time latency rules that out — so it only catches the
+// gross failure modes a small model tends to produce.
+func validateAnarchy(code string) error {
+	src := stripAnarchyComments(code)
+	depthParen, depthBrace, depthBracket := 0, 0, 0
+	for i := 0; i < len(src); i++ {
+		switch src[i] {
+		case '(':
+			depthParen++
+		case ')':
+			depthParen--
+		case '{':
+			depthBrace++
+		case '}':
+			depthBrace--
+		case '[':
+			depthBracket++
+		case ']':
+			depthBracket--
+		case '\'', '"':
+			return fmt.Errorf("string literals are not part of anarchy (unexpected %c at byte %d)", src[i], i)
+		}
+		if depthParen < 0 || depthBrace < 0 || depthBracket < 0 {
+			return fmt.Errorf("unbalanced delimiter near byte %d", i)
+		}
+	}
+	if depthParen != 0 || depthBrace != 0 || depthBracket != 0 {
+		return fmt.Errorf("unbalanced delimiters: %d unclosed '(' , %d '{' , %d '['", depthParen, depthBrace, depthBracket)
+	}
+	if !hasChannelAssignments(src) {
+		return errors.New("program must assign colors: include assignments to r, g, and b (e.g. r=255.0; g=0.0; b=0.0;)")
+	}
+	if !hasAnarchyStatement(src) {
+		return errors.New("no recognizable anarchy statements found (expected patterns like 'r=...;', 'if (...)', 'repeat(...until N)', 'function ...')")
+	}
+	return nil
+}
+
+// hasChannelAssignments reports whether the source assigns to r, g AND b.
+// Whitespace-insensitive: scans for "name =" patterns anywhere in the text so
+// programs with multiple assignments per line (r=1.0; g=2.0; b=3.0;) still pass.
+func hasChannelAssignments(src string) bool {
+	hasR, hasG, hasB := false, false, false
+	for i := 0; i < len(src); {
+		// Find the next '=' and read the identifier immediately before it.
+		eq := strings.IndexByte(src[i:], '=')
+		if eq < 0 {
+			break
+		}
+		pos := i + eq
+		j := pos
+		for j > 0 && (isAnarchyIdentChar(src[j-1]) || src[j-1] == ' ') {
+			j--
+		}
+		name := strings.TrimSpace(src[j:pos])
+		switch name {
+		case "r":
+			hasR = true
+		case "g":
+			hasG = true
+		case "b":
+			hasB = true
+		}
+		i = pos + 1
+	}
+	return hasR && hasG && hasB
+}
+
+// isAnarchyIdentChar reports whether c can appear inside an anarchy identifier.
+func isAnarchyIdentChar(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (c >= '0' && c <= '9')
+}
+
+// hasAnarchyStatement looks for at least one characteristic statement shape.
+func hasAnarchyStatement(src string) bool {
+	shapes := []string{"=", "if ", "repeat ", "function ", "return "}
+	for _, shape := range shapes {
+		if strings.Contains(src, shape) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripAnarchyComments removes // comments so delimiters inside them cannot
+// skew the balance check. Newlines are preserved so line-based checks work.
+func stripAnarchyComments(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	for i := 0; i < len(src); i++ {
+		if i+1 < len(src) && src[i] == '/' && src[i+1] == '/' {
+			for i < len(src) && src[i] != '\n' {
+				i++
+			}
+			if i < len(src) {
+				b.WriteByte('\n')
+			}
+			continue
+		}
+		b.WriteByte(src[i])
+	}
+	return b.String()
+}
+
+// isAnarchyIdent reports whether s is a plausible anarchy identifier: ASCII
+// letter or underscore start, alphanumeric/underscore body.
+func isAnarchyIdent(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (i > 0 && c >= '0' && c <= '9')
+		if !ok {
+			return false
+		}
+	}
+	return true
+}

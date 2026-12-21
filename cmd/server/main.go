@@ -15,6 +15,7 @@ import (
 	"github.com/5731la/blinkenlite-webscale/internal/api"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
+	"github.com/5731la/blinkenlite-webscale/internal/llm"
 	"github.com/5731la/blinkenlite-webscale/internal/ratelimit"
 	"github.com/5731la/blinkenlite-webscale/internal/sender"
 	"github.com/5731la/blinkenlite-webscale/internal/web"
@@ -65,6 +66,9 @@ func main() {
 	// Per-IP rate limiter: 60 requests/min for mutating routes.
 	rateLimiter := ratelimit.New(60, time.Minute)
 	apiSrv.SetRateLimiter(rateLimiter)
+
+	// LLM prompt-to-code generation (disabled unless configured via env).
+	apiSrv.SetGenerator(llm.FromConfig(cfg.LLMEnabled, cfg.LLMEndpoint, cfg.LLMAPIKey, cfg.LLMModel))
 
 	srv := &http.Server{
 		Addr:              ":" + itoa(cfg.Port),

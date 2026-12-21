@@ -93,10 +93,25 @@ func TestOpenAICompatible_EmptyChoice(t *testing.T) {
 }
 
 func TestSystemPromptContainsLanguageContract(t *testing.T) {
-	required := []string{"x", "time", "r, g, b", "sin", "repeat", "No IO"}
+	required := []string{
+		// runtime variables + hardware context
+		"x", "y", "time", "random", "r, g, b", "WS2812B", "1032",
+		// builtins
+		"sin", "cos", "tan", "asin", "acos", "atan", "abs", "sqrt", "log", "len",
+		// statements + structure
+		"if (cond)", "repeat(i until N)", "return expr", "function name(a, b)",
+		// types + semantics the model must not guess
+		"TUPLES", "BASE-2", "No markdown fences", "EXTENSIVE",
+	}
 	for _, s := range required {
 		if !strings.Contains(systemPrompt, s) {
 			t.Errorf("system prompt missing %q", s)
+		}
+	}
+	// Single-letter channel assignments must appear as literal text somewhere.
+	for _, ch := range []string{"r=", "g=", "b="} {
+		if !strings.Contains(systemPrompt, ch) {
+			t.Errorf("system prompt missing %q assignment example", ch)
 		}
 	}
 }
