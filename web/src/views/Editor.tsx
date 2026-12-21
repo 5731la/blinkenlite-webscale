@@ -8,7 +8,7 @@ import { navigate } from "../router";
 import { PageToWorkerMessage, WorkerToPageMessage, WebError } from "../workerTypes";
 import { worker } from "../workerRef";
 import { composeProgram, LoopMode, isValidMode } from "../compose";
-import { altchaFetch, initAltcha } from "../altcha";
+
 
 const DEFAULT_CODE = `// rainbow cycle
 r = sin(x * 0.05 + time) * 127 + 128;
@@ -70,8 +70,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   // Mirrors Go composer semantics: ROW = floor(x/W), so H = ceil(STRIP/W).
   const gridHeight = Math.ceil(1032 / gridWidth);
 
-  // Initialize altcha on mount (no-op when disabled server-side).
-  useEffect(() => { initAltcha(); }, []);
+
   // Tell worker where to find wasm so it can initialize for preview rendering.
   useEffect(() => {
     worker.postMessage({ type: "init", wasmUrl: `${window.location.origin}/wasm/anarchy_web.js` });
@@ -247,7 +246,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   const onSend = useCallback(async () => {
     setSendStatus("sending…");
     try {
-      const resp = await altchaFetch("/api/send", {
+      const resp = await fetch("/api/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
