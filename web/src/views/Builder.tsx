@@ -389,10 +389,15 @@ export function Builder() {
     worker.postMessage({ type: "parse", code: generatedCode } as PageToWorkerMessage);
   }, [generatedCode]);
 
-  // Pause/resume sends renderControl to the worker. When paused, painting is
-  // visible on canvas without being overwritten by animated frames.
+  // Pause/resume sends renderControl to the worker. Only fire after the user
+  // actually toggles — firing on mount races wasm load and permanently blocks
+  // pendingCode replay in the worker (running=true before parse arrives).
+  const prevPaused = useRef(false);
   useEffect(() => {
-    worker.postMessage({ type: "renderControl", running: !paused } as PageToWorkerMessage);
+    if (prevPaused.current !== paused) {
+      worker.postMessage({ type: "renderControl", running: !paused } as PageToWorkerMessage);
+      prevPaused.current = paused;
+    }
   }, [paused]);
 
   useEffect(() => {

@@ -60,8 +60,14 @@ async function start(url: string) {
     anarchy = mod as unknown as AnarchyModule;
     sendMessage({ type: "parsed", code: "" });
     // Auto-replay any program that arrived while we were loading.
-    if (pendingCode && !running) {
-      const result = parse(pendingCode);
+    // Unconditional: running may already be true from a renderControl that
+    // arrived during wasm load; gating on !running previously blocked replay
+    // permanently, leaving the timer ticking against an unparsed program.
+    if (pendingCode) {
+      const code = pendingCode;
+      pendingCode = null;
+      stopLoop();
+      const result = parse(code);
       if (result.parsed) {
         running = true;
         run();

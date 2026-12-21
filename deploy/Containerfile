@@ -2,14 +2,14 @@
 # Compatible with both podman and docker. Build: podman build -f deploy/Containerfile .
 
 # Stage 1: WASM package (anarchy_core needs nightly; pinned inside image for reproducibility)
-FROM docker.io/library/rust:latest-bookworm AS wasm
+FROM docker.io/library/rust:bookworm AS wasm
 RUN rustup default nightly && cargo install wasm-pack --locked
 COPY vendor-snapshots/anarchy/ /src/anarchy
 WORKDIR /src/anarchy/anarchy_web
 RUN wasm-pack build --release --target web
 
 # Stage 2: blinkenlite-cli (also nightly-dependent via anarchy_core git dep)
-FROM docker.io/library/rust:latest-bookworm AS cli
+FROM docker.io/library/rust:bookworm AS cli
 RUN rustup default nightly
 COPY vendor-snapshots/blinkenlite/ /src/blinkenlite
 WORKDIR /src/blinkenlite
@@ -19,14 +19,14 @@ RUN cargo build --release -p blinkenlite-cli \
 # Stage 3: frontend build (Vite + React + TS)
 FROM docker.io/library/node:22-alpine AS fe
 WORKDIR /build
-COPY web/package.json web/pnpm-lock.yaml ./
-RUN corepack enable && pnpm install --frozen-lockfile
-COPY web/ .
+COPY web/package.json ./
+COPY web/src/ ./src/
+COPY web/public/ ./public/
+COPY web/index.html web/vite.config.ts web/tsconfig.json ./
 # Copy pre-built wasm pkg from stage 1 into public/ so Vite serves it at /wasm/
 COPY --from=wasm /src/anarchy/anarchy_web/pkg ./public/wasm
-RUN pnpm run build
+RUN npm install --no-audit --no-fund && npm run build
 
-# Stage 4: Go binary build (pure Go, no CGO needed; pgx is pure-Go)
 FROM docker.io/golang:1.27-alpine AS gobuild
 WORKDIR /build
 COPY go.mod go.sum ./

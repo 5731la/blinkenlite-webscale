@@ -4,7 +4,7 @@
 services:
   web:
     environment:
-      DATABASE_URL: postgres://blinken:blinken@host.containers.internal:5432/blinkenlite?sslmode=disable
+      DATABASE_URL: postgres://blinken:blinken@host.containers.internal:5439/blinkenlite?sslmode=disable
       DEVICE_ADDR: ${DEVICE_ADDR:-}
     # For SELinux hosts, add if needed:
     # security_opt:
