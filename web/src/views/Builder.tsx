@@ -458,9 +458,10 @@ export function Builder() {
     return () => worker.removeEventListener("message", onMsg);
   }, []);
 
-  const renderPreview = useCallback(() => {
-    if (!generatedCode) return;
-    worker.postMessage({ type: "parse", code: generatedCode } as PageToWorkerMessage);
+  const renderPreview = useCallback((codeOverride?: string) => {
+    const code = codeOverride ?? generatedCode;
+    if (!code) return;
+    worker.postMessage({ type: "parse", code: code } as PageToWorkerMessage);
   }, [generatedCode]);
 
   // Pause/resume sends renderControl to the worker. Only fire after the user
@@ -577,7 +578,8 @@ export function Builder() {
         setFeedbackSent(null);
         setParseError(null);
         // Auto-preview after successful generation (not on every keystroke).
-        renderPreview();
+        // Pass code explicitly to avoid stale closure: setGeneratedCode hasn't re-rendered yet.
+        renderPreview(result.code);
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Generation failed");
