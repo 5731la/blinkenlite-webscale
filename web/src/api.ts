@@ -34,10 +34,14 @@ export async function getPreset(slug: string): Promise<Preset> {
   return getJSON<Preset>(`/api/presets/${encodeURIComponent(slug)}`);
 }
 
-export async function llmGenerate(prompt: string): Promise<{ code?: string; messages?: any[]; error?: string }> {
+export async function llmGenerate(prompt: string, altchaPayload?: string | null): Promise<{ code?: string; messages?: any[]; error?: string }> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (altchaPayload) {
+    headers["X-Altcha-Payload"] = altchaPayload;
+  }
   const res = await fetch("/api/llm/generate", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify({ prompt }),
   });
   return (await res.json()) as { code?: string; messages?: any[]; error?: string };

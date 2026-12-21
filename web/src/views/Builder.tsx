@@ -9,6 +9,7 @@ import { navigate } from "../router";
 import { worker } from "../workerRef";
 import { PageToWorkerMessage, WorkerToPageMessage, WebError } from "../workerTypes";
 import { llmGenerate } from "../api";
+import { solveChallenge, isAltchaEnabled, clearAltchaPayload } from "../altcha";
 
 type RGB = [number, number, number];
 
@@ -296,6 +297,8 @@ export function Builder() {
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [altchaSolving, setAltchaSolving] = useState(false);
+  const [altchaPayload, setAltchaPayload] = useState<string | null>(null);
   // Regenerate code when inputs change.
   // When AI-generated, preserve user edits and only apply structural transforms (speed/correction).
   // When paint-derived, full regeneration from buffer on any setting change.
@@ -559,7 +562,12 @@ export function Builder() {
     setAiLoading(true);
     setAiError(null);
     try {
-      const result = await llmGenerate(aiPrompt.trim());
+      const result = await llmGenerate(aiPrompt.trim(), altchaPayload);
+      // Clear payload after use (single-use by design)
+      if (altchaPayload) {
+        clearAltchaPayload();
+        setAltchaPayload(null);
+      }
       if (result.error) {
         setAiError(result.error);
       } else if (result.code) {
@@ -574,7 +582,26 @@ export function Builder() {
     } finally {
       setAiLoading(false);
     }
-  }, [aiPrompt, aiLoading]);
+  }, [aiPrompt, aiLoading, altchaPayload]);
+
+  // Explicit altcha challenge solving with visible progress
+  const handleSolveAltcha = useCallback(async () => {
+    if (altchaSolving || !isAltchaEnabled()) return;
+    setAltchaSolving(true);
+    setAiError(null);
+    try {
+      const payload = await solveChallenge();
+      if (payload) {
+        setAltchaPayload(payload);
+      } else {
+        setAiError("Failed to solve proof-of-work challenge. Please try again.");
+      }
+    } catch {
+      setAiError("Proof-of-work solver unavailable. Check browser console for details.");
+    } finally {
+      setAltchaSolving(false);
+    }
+  }, [altchaSolving]);
 
   const sendFeedback = useCallback(async (rating: number) => {
     if (!lastGenContext) return;
@@ -728,6 +755,18 @@ export function Builder() {
               rows={3}
               style={{ width: "100%", resize: "vertical", fontSize: "0.85em" }}
             />
+            {isAltchaEnabled() && (
+              <div style={{ marginTop: "0.4rem", display: "flex", alignItems: "center", gap: "0.5em" }}>
+                <button
+                  onClick={handleSolveAltcha}
+                  disabled={altchaSolving || !!altchaPayload}
+                  style={{ fontSize: "0.85em" }}
+                >
+                  {altchaSolving ? "Solving…" : altchaPayload ? "✓ Challenge Solved" : "🔒 Solve Proof-of-Work"}
+                </button>
+                {altchaPayload && <span style={{ color: "var(--success)", fontSize: "0.8em" }}>Ready</span>}
+              </div>
+            )}
             <button onClick={handleAIGenerate} disabled={aiLoading || !aiPrompt.trim()} style={{ marginTop: "0.4rem" }}>
               {aiLoading ? "Generating…" : "✨ Generate"}
             </button>
