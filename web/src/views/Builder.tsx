@@ -11,8 +11,7 @@ import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
 
 type RGB = [number, number, number];
 
-const DEFAULT_STRIP_LEN = 1032;
-
+const DEFAULT_STRIP_LEN = 50; // Default painting width; wraps per selected mode
 const MIN_LEDS = 16;
 const MAX_LEDS = 4096;
 
@@ -49,7 +48,7 @@ function rgbToHex(rgb: RGB): string {
 // Uses xorshift-style PRNG written directly in anarchy for genuine per-LED-
 // per-frame pseudorandomness. All intermediate values kept under 2^24 to avoid
 // f32 precision loss (f32 has 24-bit mantissa; larger integers lose low bits).
-function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number): string {
+function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number, wrapMode: "repeat" | "bounce"): string {
   const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
@@ -62,22 +61,16 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
 
   switch (mode) {
     case "static":
-      emitStaticColors(code, leds, "x", undefined, stripLen);
-      break;
-    case "scroll_left":
-      code += `OFF = (TIME % ${stripLen});\n`;
-      code += `SRC = (x + OFF) % ${stripLen};\n`;
-      emitStaticColors(code, leds, "SRC", undefined, stripLen);
-      break;
-    case "scroll_right":
-      code += `OFF = (TIME % ${stripLen});\n`;
-      code += `SRC = (${stripLen} - x + OFF) % ${stripLen};\n`;
-      emitStaticColors(code, leds, "SRC", undefined, stripLen);
-      break;
-    case "shimmer":
-      code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
-      code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
-      code += `SRC = (x + TRI) % ${stripLen};\n`;
+      if (wrapMode === "bounce") {
+        // Triangle wave: bounce back and forth
+        code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
+        code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
+        code += `SRC = (x + TRI) % ${stripLen};\n`;
+      } else {
+        // Linear repeat: scroll continuously (default right)
+        code += `OFF = (TIME % ${stripLen});\n`;
+        code += `SRC = (x + OFF) % ${stripLen};\n`;
+      }
       emitStaticColors(code, leds, "SRC", undefined, stripLen);
       break;
     case "pulse": {
@@ -261,6 +254,7 @@ export function Builder() {
   const [selectedColor, setSelectedColor] = useState<RGB>([255, 128, 0]);
   const [mode, setMode] = useState<AnimationMode>("scroll_right");
   const [speedMult, setSpeedMult] = useState(1);
+  const [wrapMode, setWrapMode] = useState<"repeat" | "bounce">("repeat");
 
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
@@ -269,10 +263,10 @@ export function Builder() {
 
   // Regenerate code when inputs change
   useEffect(() => {
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, wrapMode);
     setGeneratedCode(code);
     setParseError(null);
-  }, [mode, speedMult, stripLen]);
+  }, [mode, speedMult, stripLen, wrapMode]);
 
   // Canvas context init — single-row 1D strip
   useEffect(() => {
@@ -329,9 +323,9 @@ export function Builder() {
     paintRef.current.leds[off + 2] = selectedColor[2];
 
     redrawCanvas();
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, wrapMode);
     setGeneratedCode(code);
-  }, [selectedColor, mode, speedMult, stripLen, redrawCanvas]);
+  }, [selectedColor, mode, speedMult, stripLen, wrapMode, redrawCanvas]);
 
   // Worker message pump
   useEffect(() => {
@@ -506,7 +500,16 @@ export function Builder() {
             </select>
           </fieldset>
 
-
+          {(mode === "static" || mode === "pulse" || mode === "sparkle") && (
+            <fieldset>
+              <legend>Wrap Behavior</legend>
+              <select value={wrapMode} onChange={e => setWrapMode(e.target.value as "repeat" | "bounce")}>
+                <option value="repeat">Repeat (scroll continuously)</option>
+                <option value="bounce">Bounce (triangle wave)</option>
+              </select>
+              <p className="hint">How the pattern cycles through the strip.</p>
+            </fieldset>
+          )}
 
           <fieldset>
             <legend>Speed: {speedMult.toFixed(2)}×</legend>
