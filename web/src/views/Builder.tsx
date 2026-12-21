@@ -54,10 +54,12 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
   const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
-  // TIME matches compose.go / CLI scaling exactly. FRAME is integer frame count
-  // derived from time for stable hashing across sub-frame variations.
+  // TIME matches compose.go / CLI scaling exactly. The LFSR seeds directly
+  // from `time`, so the hash evolves continuously frame-to-frame (no separate
+  // frame counter needed). Note: for multi-hour runs, time*253 eventually
+  // exceeds f32 exact-integer range (~2^24); low bits lose precision, which
+  // only slightly decorrelates nearby frames — acceptable for a visual effect.
   code += `TIME = (time * ${SPEED}) / 27.0;\n`;
-  code += `FRAME = ((time * ${SPEED}) / 27.0 / 1000) & 4294967295;\n`;
 
   switch (mode) {
     case "static":
