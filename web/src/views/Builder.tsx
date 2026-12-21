@@ -190,7 +190,14 @@ export function Builder() {
     const g = Math.round((1 - nx) * 180);
     const b = Math.round(ny * 255);
     setBaseColor([r, g, b]);
-  }, []);
+    // Trigger immediate re-render so the user sees feedback on click/drag.
+    // The generatedCode effect will fire because baseColor changed, but we
+    // also force it here for instant response without waiting for React batching.
+    setTimeout(() => {
+      const msg: PageToWorkerMessage = { type: "parse", code: generateAnarchyCode({ gridWidth: DEFAULT_W, gridHeight: DEFAULT_H, patternType: patternType, baseColor: [r, g, b], speed, phase }) };
+      worker.postMessage(msg);
+    }, 0);
+  }, [patternType, speed, phase]);
 
   // Send to device
   const onSend = useCallback(async () => {
