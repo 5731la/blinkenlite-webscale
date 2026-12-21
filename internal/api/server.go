@@ -62,9 +62,6 @@ func (s *Server) Handler() http.Handler {
 	if s.rateLimiter != nil {
 		handler = s.rateLimiter.Middleware(handler)
 	}
-	if s.altcha != nil {
-		handler = s.altcha.Wrap(handler)
-	}
 	return handler
 }
 

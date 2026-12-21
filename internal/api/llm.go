@@ -41,7 +41,11 @@ type llmGenerateRequest struct {
 }
 
 func (s *Server) registerLLMRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/llm/generate", s.handleLLMGenerate)
+	var genHandler http.Handler = http.HandlerFunc(s.handleLLMGenerate)
+	if s.altcha != nil {
+		genHandler = s.altcha.Wrap(genHandler)
+	}
+	mux.Handle("POST /api/llm/generate", genHandler)
 	mux.HandleFunc("GET /api/llm/failures", s.handleLLMFailures)
 	mux.HandleFunc("POST /api/llm/feedback", s.handleLLMFeedback)
 }
