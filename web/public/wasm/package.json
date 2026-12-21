@@ -1,0 +1,15 @@
+{
+  "name": "anarchy_web",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "anarchy_web_bg.wasm",
+    "anarchy_web.js",
+    "anarchy_web.d.ts"
+  ],
+  "main": "anarchy_web.js",
+  "types": "anarchy_web.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

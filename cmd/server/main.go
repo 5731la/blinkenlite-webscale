@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"errors"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -102,11 +101,4 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b[i:])
-}
-
-// buildHandler constructs the API Server with all dependencies attached.
-func buildHandler(cfg *config.Config, log *slog.Logger, static fs.FS, store *db.Store) http.Handler {
-	srv := api.New(cfg, log, static)
-	srv.SetStore(store)
-	return srv.Handler()
 }
