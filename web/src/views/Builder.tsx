@@ -348,11 +348,17 @@ export function Builder() {
           const src = new Uint8ClampedArray(msg.data);
           for (let i = 0; i < stripLen && i < totalPixels; i++) {
             const srcOff = i * 4;
-            const dstOff = i * 4; // Single row, so y=0 only
-            outImg.data[dstOff] = src[srcOff];         // R
-            outImg.data[dstOff + 1] = src[srcOff + 1]; // G
-            outImg.data[dstOff + 2] = src[srcOff + 2]; // B
-            outImg.data[dstOff + 3] = 255;             // A
+            const r = src[srcOff];
+            const g = src[srcOff + 1];
+            const b = src[srcOff + 2];
+            // Fill all 24 rows of this LED's column with same color
+            for (let y = 0; y < 24; y++) {
+              const dstOff = (y * stripLen + i) * 4;
+              outImg.data[dstOff] = r;
+              outImg.data[dstOff + 1] = g;
+              outImg.data[dstOff + 2] = b;
+              outImg.data[dstOff + 3] = 255;
+            }
           }
           ctx.putImageData(outImg, 0, 0);
           break;
