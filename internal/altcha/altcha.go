@@ -28,7 +28,7 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		Enabled:   false,
-		Cost:      16000,
+		Cost:      80000,
 		MaxTimeSec: 60,
 		Algorithm: "PBKDF2/SHA-256",
 	}
@@ -51,7 +51,7 @@ func NewMiddleware(opts Options, log *slog.Logger) *Middleware {
 		log.Warn("altcha: no HMAC secret configured; generated ephemeral key (challenges invalidated on restart)")
 	}
 	if opts.Cost <= 0 {
-		opts.Cost = 16000
+		opts.Cost = 80000
 	}
 	if opts.MaxTimeSec <= 0 {
 		opts.MaxTimeSec = 60

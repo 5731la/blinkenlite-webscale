@@ -299,7 +299,7 @@ export function Builder() {
   const [aiError, setAiError] = useState<string | null>(null);
   const [altchaConfigReady, setAltchaConfigReady] = useState(false);
   const altchaPayloadRef = useRef<string | null>(null); // Populated by <altcha-widget> verified event
-  // Fetch server config to determine if altcha is enabled before rendering the widget.
+  const altchaWidgetRef = useRef<HTMLElement | null>(null); // For programmatic reset()
   useEffect(() => {
     fetch("/api/config").then(r => r.json()).then(cfg => {
       if (cfg.altchaEnabled) setAltchaConfigReady(true);
@@ -574,6 +574,11 @@ export function Builder() {
       if (altchaPayloadRef.current) {
         altchaPayloadRef.current = null;
       }
+      // Reset the altcha widget so user can solve a fresh challenge for next generation.
+      const widget = altchaWidgetRef.current as (HTMLElement & { reset?: () => void }) | null;
+      if (widget && typeof widget.reset === "function") {
+        widget.reset();
+      }
       if (result.error) {
         setAiError(result.error);
       } else if (result.code) {
@@ -749,6 +754,7 @@ export function Builder() {
               <altcha-widget
                 ref={(el: HTMLElement | null) => {
                   if (el) {
+                    altchaWidgetRef.current = el;
                     el.addEventListener("verified", (e: Event) => {
                       const detail = (e as CustomEvent).detail;
                       altchaPayloadRef.current = detail?.payload || null;
