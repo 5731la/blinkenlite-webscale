@@ -1,0 +1,13 @@
+[package]
+name = "composer-harness"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "composer-harness"
+path = "src/main.rs"
+
+[dependencies]
+anarchy_core = { version = "0.1.0", git = "https://github.com/Mstrodl/anarchy" }
+
+[workspace]

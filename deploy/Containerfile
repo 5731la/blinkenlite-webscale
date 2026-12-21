@@ -1,17 +1,30 @@
 # Multi-stage Containerfile for blinkenlite-webscale
 # Compatible with both podman and docker. Build: podman build -f deploy/Containerfile .
+# Upstream repos are cloned at pinned SHAs (no vendored snapshots in this repo).
+
+# Pinned upstream commits — update these when refreshing dependencies.
+ARG ANARCHY_SHA=3849dba3ffac978175ed10ea640672c183919424
+ARG BLINKENLITE_SHA=7101bfdc8b40eee10139b32db7366f0e81f11d9d
+ARG ANARCHY_REPO=https://github.com/Mstrodl/anarchy.git
+ARG BLINKENLITE_REPO=https://github.com/mstrodl/blinkenlite.git
 
 # Stage 1: WASM package (anarchy_core needs nightly; pinned inside image for reproducibility)
 FROM docker.io/library/rust:bookworm AS wasm
+ARG ANARCHY_SHA
+ARG ANARCHY_REPO
 RUN rustup default nightly && cargo install wasm-pack --locked
-COPY vendor-snapshots/anarchy/ /src/anarchy
+RUN git clone --depth 1 "$ANARCHY_REPO" /src/anarchy \
+    && cd /src/anarchy && git fetch --depth 1 origin "$ANARCHY_SHA" && git checkout "$ANARCHY_SHA"
 WORKDIR /src/anarchy/anarchy_web
 RUN wasm-pack build --release --target web
 
 # Stage 2: blinkenlite-cli (also nightly-dependent via anarchy_core git dep)
 FROM docker.io/library/rust:bookworm AS cli
+ARG BLINKENLITE_SHA
+ARG BLINKENLITE_REPO
 RUN rustup default nightly
-COPY vendor-snapshots/blinkenlite/ /src/blinkenlite
+RUN git clone --depth 1 "$BLINKENLITE_REPO" /src/blinkenlite \
+    && cd /src/blinkenlite && git fetch --depth 1 origin "$BLINKENLITE_SHA" && git checkout "$BLINKENLITE_SHA"
 WORKDIR /src/blinkenlite
 RUN cargo build --release -p blinkenlite-cli \
     && cp target/release/blinkenlite-cli /usr/local/bin/

@@ -1,8 +1,0 @@
-workspace = { members = [ "anarchy_cli","anarchy_core", "anarchy_gui", "anarchy_web"], resolver = "2" }
-
-[profile.release]
-debug = true
-codegen-units = 1
-lto = "fat"
-
-

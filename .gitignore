@@ -4,3 +4,5 @@ web/dist/
 internal/web/dist/assets/
 vendor-snapshots/anarchy/harness/target/
 *.test
+vendor-snapshots/
+test/harness/target/

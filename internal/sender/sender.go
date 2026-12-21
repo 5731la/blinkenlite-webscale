@@ -201,9 +201,9 @@ func NewManager(cliPath, dataDir string, maxConc int, defaultAddr string) (*Mana
 }
 
 // resolveCLI finds the blinkenlite-cli binary: an explicit path or absolute
-// path is used as-is (must be executable); a bare name is resolved via PATH,
-// then via the vendored snapshot build output. Returns ErrCLIUnavailable if
-// none is found.
+// path is used as-is (must be executable); a bare name is resolved via PATH.
+// In the container image blinkenlite-cli is at /usr/local/bin/blinkenlite-cli,
+// so no vendored-fallback search is needed. Returns ErrCLIUnavailable if not found.
 func resolveCLI(p string) (string, error) {
 	if strings.HasPrefix(p, "/") {
 		// Absolute path: use directly.
@@ -215,19 +215,7 @@ func resolveCLI(p string) (string, error) {
 	if found, err := exec.LookPath(p); err == nil {
 		return found, nil
 	}
-	// Vendor fallback: built from vendor-snapshots by refresh-vendor-snapshots.sh.
-	candidates := []string{
-		filepath.Join("vendor-snapshots", "blinkenlite", "target", "release", p),
-	}
-	if exe, err := os.Executable(); err == nil {
-		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "vendor-snapshots", "blinkenlite", "target", "release", p))
-	}
-	for _, c := range candidates {
-		if _, err := os.Stat(c); err == nil {
-			return c, nil
-		}
-	}
-	return "", fmt.Errorf("not found in PATH or vendor snapshots: %s", p)
+	return "", fmt.Errorf("not found in PATH: %s", p)
 }
 
 // sweepOrphans deletes send files older than orphanAge. Called at startup.
