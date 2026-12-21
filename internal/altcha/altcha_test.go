@@ -62,17 +62,17 @@ func TestChallengeGenerationAndVerification(t *testing.T) {
 		Algorithm:  "PBKDF2-SHA256",
 	}, slog.Default())
 
-	chalResp, err := m.GenerateChallenge()
+	chal, err := m.GenerateChallenge()
 	if err != nil {
 		t.Fatalf("GenerateChallenge: %v", err)
 	}
-	if chalResp.Challenge.Parameters.Nonce == "" {
+	if chal.Parameters.Nonce == "" {
 		t.Fatal("challenge has empty nonce")
 	}
 
 	// Verify that a nonsense solution is rejected
 	badPayload := map[string]any{
-		"challenge": chalResp.Challenge,
+		"challenge": *chal,
 		"solution":  map[string]any{"counter": 99999, "derivedKey": "wrong"},
 	}
 	body, _ := json.Marshal(badPayload)
@@ -80,7 +80,6 @@ func TestChallengeGenerationAndVerification(t *testing.T) {
 		t.Error("expected error for invalid solution")
 	}
 }
-
 func TestHandlerServesChallengeWhenEnabled(t *testing.T) {
 	m := NewMiddleware(Options{Enabled: true, HMACSecret: "***"}, slog.Default())
 	h := m.Handler()
@@ -90,11 +89,15 @@ func TestHandlerServesChallengeWhenEnabled(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected 200, got %d", rec.Code)
 	}
-	var resp ChallengeResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+	var chal struct {
+		Parameters struct {
+			Nonce string `json:"nonce"`
+		} `json:"parameters"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &chal); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.Challenge.Parameters.Nonce == "" {
+	if chal.Parameters.Nonce == "" {
 		t.Error("empty nonce in challenge response")
 	}
 }

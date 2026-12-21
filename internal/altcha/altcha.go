@@ -61,13 +61,11 @@ func NewMiddleware(opts Options, log *slog.Logger) *Middleware {
 	return &Middleware{opts: opts, log: log}
 }
 
-// ChallengeResponse is the JSON body returned by GET /api/altcha/challenge.
-type ChallengeResponse struct {
-	Challenge altcha.Challenge `json:"challenge"`
-}
-
 // GenerateChallenge creates a fresh PoW challenge for client-side solving.
-func (m *Middleware) GenerateChallenge() (*ChallengeResponse, error) {
+// Returns the Challenge struct directly (serialized as {parameters, signature})
+// because the altcha JS widget expects the v2 format at the top level, NOT
+// wrapped in a "challenge" key (which it misinterprets as a v1 challenge needing migration).
+func (m *Middleware) GenerateChallenge() (*altcha.Challenge, error) {
 	expires := time.Now().Add(time.Duration(m.opts.MaxTimeSec) * time.Second)
 	chal, err := altcha.CreateChallenge(altcha.CreateChallengeOptions{
 		Algorithm:   m.opts.Algorithm,
@@ -78,7 +76,7 @@ func (m *Middleware) GenerateChallenge() (*ChallengeResponse, error) {
 	if err != nil {
 		return nil, fmt.Errorf("altcha: create challenge: %w", err)
 	}
-	return &ChallengeResponse{Challenge: chal}, nil
+	return &chal, nil
 }
 
 // VerifyPayload validates a client-submitted solution.
