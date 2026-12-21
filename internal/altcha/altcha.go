@@ -29,7 +29,7 @@ func DefaultOptions() Options {
 		Enabled:   false,
 		Cost:      16000,
 		MaxTimeSec: 60,
-		Algorithm: "PBKDF2-SHA256",
+		Algorithm: "PBKDF2/SHA-256",
 	}
 }
 
