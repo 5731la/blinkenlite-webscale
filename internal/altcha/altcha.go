@@ -130,6 +130,14 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Only protect mutating methods. GET/HEAD/OPTIONS are always allowed
+		// so the frontend can load config, fetch challenges, and serve static
+		// assets without proof-of-work.
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
 		payload := r.Header.Get("X-Altcha-Payload")
 		if payload == "" {
 			if err := r.ParseForm(); err == nil {
