@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 
 export type Route =
   | { view: "gallery" }
+  | { view: "builder" }
   | { view: "editor"; slug: string | null; code: string | null };
 
 function parseHash(hash: string): Route {
@@ -35,10 +36,17 @@ function parseHash(hash: string): Route {
     }
     return { view: "editor", slug, code };
   }
+  if (segments[0] === "builder") {
+    return { view: "builder" };
+  }
   return { view: "gallery" };
 }
 
 export function navigate(path: string) {
+  if (path === "/builder" || path === "#/builder") {
+    window.location.hash = "#/builder";
+    return;
+  }
   window.location.hash = path.startsWith("#") ? path : `#${path}`;
 }
 
