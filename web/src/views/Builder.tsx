@@ -1,203 +1,315 @@
-// Visual Animation Builder: grid-based UI for creating patterns without
-// writing anarchy code. Users pick a pattern primitive, adjust speed/color/phase,
-// and see a live preview rendered through the shared WASM worker. Generated
-// anarchy code feeds into the existing compose/send pipeline.
+// Per-LED Strip Builder: paint individual LEDs on a 1032-pixel strip, choose
+// animation behavior (scroll/shimmer/pulse), set FPS, and send to device.
+// Generated anarchy code is infinite and uses TIME for continuous motion.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../router";
 import { worker } from "../workerRef";
 import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
 
-type CellColor = [number, number, number]; // R, G, B 0-255
+type RGB = [number, number, number];
 
-type PatternType = "solid" | "wave" | "pulse" | "gradient" | "rainbow";
+const STRIP_WIDTH = 1032;
+const PREVIEW_COLS = 258; // Show 258 pixels per row in preview grid
 
-interface BuilderState {
-  gridWidth: number;
-  gridHeight: number;
-  patternType: PatternType;
-  baseColor: CellColor;
-  speed: number;
-  phase: number;
+type AnimationMode = "static" | "scroll_left" | "scroll_right" | "shimmer" | "pulse" | "sparkle";
+
+interface PaintState {
+  leds: Uint8Array; // 1032 * 3 bytes RGB
 }
 
-const DEFAULT_W = 56;
-const DEFAULT_H = 19;
-const PRESET_COLORS: { label: string; color: CellColor }[] = [
-  { label: "Red", color: [255, 0, 0] },
-  { label: "Green", color: [0, 255, 0] },
-  { label: "Blue", color: [0, 0, 255] },
-  { label: "Yellow", color: [255, 255, 0] },
-  { label: "Cyan", color: [0, 255, 255] },
-  { label: "Magenta", color: [255, 0, 255] },
-  { label: "White", color: [255, 255, 255] },
-  { label: "Black", color: [0, 0, 0] },
-];
+function hexToRGB(hex: string): RGB {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return [r, g, b];
+}
 
-function generateAnarchyCode(state: BuilderState): string {
-  const { gridWidth: W, patternType, baseColor: [r, g, b], speed, phase } = state;
-  const p = phase / 100;
+function rgbToHex(rgb: RGB): string {
+  return "#" + rgb.map(c => c.toString(16).padStart(2, "0")).join("");
+}
 
-  switch (patternType) {
-    case "solid":
-      return `r = ${r};\ng = ${g};\nb = ${b};\n`;
+// Generate anarchy code for the current painting + animation mode
+function generateStripCode(leds: Uint8Array, mode: AnimationMode, fps: number): string {
+  const SPEED = Math.max(0.5, Math.min(30, fps / 10));
+  let code = "";
 
-    case "wave":
-      return [
-        `phase = (time * ${speed.toFixed(2)} + ${p.toFixed(4)} * 6.283);`,
-        `t = (sin(x * 0.1 + phase) * 0.5 + 0.5);`,
-        `r = ${r} * t;`,
-        `g = ${g} * t;`,
-        `b = ${b} * t;`,
-      ].join("\n") + "\n";
+  // Map x ∈ [0,1032) to our strip index
+  code += `STRIP_X = (x * ${PREVIEW_COLS}) / ${STRIP_WIDTH};\n`;
+  code += `IDX = STRIP_X & 4294967295;\n`;
 
+  // Encode painted colors: sample from the painted data at runtime via time-modulo
+  // For static mode, we embed color data directly into generated expressions.
+  // For animated modes, we use TIME offsets.
+
+  switch (mode) {
+    case "static":
+      // Direct lookup: encode all 1032 colors as conditional chains
+      // Optimized: only emit non-black segments
+      emitStaticColors(code, leds);
+      break;
+    case "scroll_left":
+      code += `OFF = (time * ${SPEED}) % ${STRIP_WIDTH};\n`;
+      code += `SRC = (IDX + OFF) % ${STRIP_WIDTH};\n`;
+      emitStaticColors(code, leds, "SRC");
+      break;
+    case "scroll_right":
+      code += `OFF = (time * ${SPEED}) % ${STRIP_WIDTH};\n`;
+      code += `SRC = (${STRIP_WIDTH} - IDX + OFF) % ${STRIP_WIDTH};\n`;
+      emitStaticColors(code, leds, "SRC");
+      break;
+    case "shimmer":
+      // Triangle wave oscillation
+      code += `TRI_RAW = ((time * ${SPEED}) % (${STRIP_WIDTH} * 2));\n`;
+      code += `TRI = abs(TRI_RAW - ${STRIP_WIDTH});\n`;
+      code += `SRC = (IDX + TRI) % ${STRIP_WIDTH};\n`;
+      emitStaticColors(code, leds, "SRC");
+      break;
     case "pulse":
-      return [
-        `phase = (time * ${speed.toFixed(2)}) % 6.283;`,
-        `t = sin(phase) * 0.5 + 0.5;`,
-        `r = ${r} * t;`,
-        `g = ${g} * t;`,
-        `b = ${b} * t;`,
-      ].join("\n") + "\n";
-
-    case "gradient":
-      return [
-        `t = x / ${W}.0;`,
-        `r = ${r} * t;`,
-        `g = ${g} * (1.0 - t);`,
-        `b = ${b} * t;`,
-      ].join("\n") + "\n";
-
-    case "rainbow":
-      return [
-        `phase = (time * ${speed.toFixed(2)} + x * 0.06);`,
-        `bandA = ((phase % 26) < 9) && ((phase % 26) >= 0);`,
-        `bandB = ((phase % 26) >= 9) && ((phase % 26) < 17);`,
-        `r = 255 * bandA + (${r} - (phase % 26)) * 32 * bandA;`,
-        `g = ${g} * 32 * bandB + (phase - 17) * 32 * (1 - bandA - bandB);`,
-        `b = ((phase - 9) * 32) % 256 * bandB + ${b} * (1 - bandA - bandB);`,
-      ].join("\n") + "\n";
-
-    default:
-      return `r = ${r};\ng = ${g};\nb = ${b};\n`;
+      // Brightness envelope over time
+      code += `PULSE = sin(time * ${SPEED * 0.3}) * 0.5 + 0.5;\n`;
+      code += `BRIGHT = PULSE * 255;\n`;
+      emitStaticColors(code, leds, "IDX", "BRIGHT");
+      break;
+    case "sparkle":
+      // Random sparkles against dark background
+      code += `SPARK = random ** 6;\n`;
+      code += `FADE = sin(time * ${SPEED * 0.2}) * 0.5 + 0.5;\n`;
+      code += `LUM = SPARK * FADE * 255;\n`;
+      code += `BASE_LUM = 30;\n`;
+      code += `TOTAL = LUM + BASE_LUM;\n`;
+      // Blend painted colors with sparkle luminance
+      emitBlendedColors(code, leds, "TOTAL");
+      break;
   }
+
+  // Infinite loop guarantee
+  code += `_ = time; _ = random;\n`;
+
+  return code;
+}
+
+// Emit static color assignments for each painted segment
+function emitStaticColors(code: string, leds: Uint8Array, idxVar?: string, brightVar?: string) {
+  const src = idxVar || "IDX";
+  const bright = brightVar ? `* ${brightVar} / 255` : "";
+
+  // Group consecutive same-color LEDs into runs
+  let runStart = 0;
+  while (runStart < STRIP_WIDTH) {
+    const startOff = runStart * 3;
+    const cr = leds[startOff], cg = leds[startOff + 1], cb = leds[startOff + 2];
+    
+    // Skip pure black runs unless it's the only color
+    if (cr === 0 && cg === 0 && cb === 0 && !hasAnyColor(leds)) {
+      runStart++;
+      continue;
+    }
+
+    let runEnd = runStart + 1;
+    while (runEnd < STRIP_WIDTH) {
+      const off = runEnd * 3;
+      if (leds[off] !== cr || leds[off + 1] !== cg || leds[off + 2] !== cb) break;
+      runEnd++;
+    }
+
+    // Only emit if there's visible color OR brightness modulation
+    if ((cr > 0 || cg > 0 || cb > 0) || bright) {
+      code += `IF_${runStart}_${runEnd} = (${src} >= ${runStart}) && (${src} < ${runEnd});\n`;
+    }
+
+    if (runEnd - runStart > 0) {
+      if (cr === 0 && cg === 0 && cb === 0) {
+        // Black region — contributes nothing
+      } else {
+        code += `R_PART_${runStart} = ${cr} * IF_${runStart}_${runEnd} ${bright};\n`;
+        code += `G_PART_${runStart} = ${cg} * IF_${runStart}_${runEnd} ${bright};\n`;
+        code += `B_PART_${runStart} = ${cb} * IF_${runStart}_${runEnd} ${bright};\n`;
+      }
+    }
+
+    runStart = runEnd;
+  }
+
+  // Accumulate final values
+  const parts = [];
+  for (let i = 0; i < STRIP_WIDTH; i++) {
+    if (code.includes(`R_PART_${i}_`)) {
+      parts.push(`R_PART_${i}`);
+    }
+  }
+  if (parts.length > 0) {
+    code += `r = ${parts.join(" + ")};\n`;
+    code += `g = ${parts.filter((_, i) => code.includes(`G_PART_${i}_`)).map(p => p.replace("R_", "G_")).join(" + ")};\n`;
+    code += `b = ${parts.filter((_, i) => code.includes(`B_PART_${i}_`)).map(p => p.replace("R_", "B_")).join(" + ")};\n`;
+  } else {
+    code += `r = 0; g = 0; b = 0;\n`;
+  }
+}
+
+// Emit blended colors for sparkle mode
+function emitBlendedColors(code: string, leds: Uint8Array, lumVar: string) {
+  let anyNonBlack = false;
+  for (let i = 0; i < STRIP_WIDTH * 3; i += 3) {
+    if (leds[i] > 0 || leds[i+1] > 0 || leds[i+2] > 0) {
+      anyNonBlack = true;
+      break;
+    }
+  }
+
+  if (!anyNonBlack) {
+    code += `r = ${lumVar};\ng = ${lumVar};\nb = ${lumVar};\n`;
+    return;
+  }
+
+  // Simplified: average the painted colors weighted by luminance
+  let totalR = 0, totalG = 0, totalB = 0, count = 0;
+  for (let i = 0; i < STRIP_WIDTH * 3; i += 3) {
+    if (leds[i] > 0 || leds[i+1] > 0 || leds[i+2] > 0) {
+      totalR += leds[i];
+      totalG += leds[i+1];
+      totalB += leds[i+2];
+      count++;
+    }
+  }
+  if (count > 0) {
+    const avgR = Math.round(totalR / count);
+    const avgG = Math.round(totalG / count);
+    const avgB = Math.round(totalB / count);
+    code += `r = ${avgR} * ${lumVar} / 255;\n`;
+    code += `g = ${avgG} * ${lumVar} / 255;\n`;
+    code += `b = ${avgB} * ${lumVar} / 255;\n`;
+  }
+}
+
+function hasAnyColor(leds: Uint8Array): boolean {
+  for (let i = 0; i < leds.length; i += 3) {
+    if (leds[i] > 0 || leds[i+1] > 0 || leds[i+2] > 0) return true;
+  }
+  return false;
 }
 
 export function Builder() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const paintRef = useRef<PaintState>({ leds: new Uint8Array(STRIP_WIDTH * 3) });
 
-  const [gridWidth] = useState(DEFAULT_W);
-  const [gridHeight] = useState(DEFAULT_H);
-  const [patternType, setPatternType] = useState<PatternType>("wave");
-  const [baseColor, setBaseColor] = useState<CellColor>([255, 100, 50]);
-  const [speed, setSpeed] = useState(8);
-  const [phase, setPhase] = useState(0);
+  const [selectedColor, setSelectedColor] = useState<RGB>([255, 128, 0]);
+  const [mode, setMode] = useState<AnimationMode>("scroll_right");
+  const [fps, setFps] = useState(15);
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
-
-  const state: BuilderState = {
-    gridWidth,
-    gridHeight,
-    patternType,
-    baseColor,
-    speed,
-    phase,
-  };
+  const [workerReady, setWorkerReady] = useState(false);
+  const [isDrawing, setIsDrawing] = useState(false);
 
   // Regenerate code when inputs change
   useEffect(() => {
-    const code = generateAnarchyCode(state);
+    const code = generateStripCode(paintRef.current.leds, mode, fps);
     setGeneratedCode(code);
-  }, [patternType, baseColor[0], baseColor[1], baseColor[2], speed, phase]);
+    setParseError(null);
+  }, [mode, fps]);
 
-  // Canvas context init
+  // Canvas context init — show strip as horizontal rows
   useEffect(() => {
-    if (canvasRef.current) {
-      ctxRef.current = canvasRef.current.getContext("2d");
-    }
+    const c = canvasRef.current;
+    if (!c) return;
+    c.width = PREVIEW_COLS;
+    c.height = Math.ceil(STRIP_WIDTH / PREVIEW_COLS);
+    ctxRef.current = c.getContext("2d");
+    redrawCanvas();
   }, []);
 
-  // Worker message pump: listen for draw frames and paint them to canvas
+  // Redraw the painted state on canvas
+  const redrawCanvas = useCallback(() => {
+    const ctx = ctxRef.current;
+    if (!ctx) return;
+    const img = ctx.createImageData(PREVIEW_COLS, Math.ceil(STRIP_WIDTH / PREVIEW_COLS));
+    const leds = paintRef.current.leds;
+    
+    for (let y = 0; y < img.height; y++) {
+      for (let x = 0; x < img.width; x++) {
+        const pixIdx = y * PREVIEW_COLS + x;
+        if (pixIdx >= STRIP_WIDTH) {
+          // Off-strip: dark gray border
+          const off = (y * img.width + x) * 4;
+          img.data[off] = 20;
+          img.data[off + 1] = 20;
+          img.data[off + 2] = 20;
+          img.data[off + 3] = 255;
+          continue;
+        }
+        const ledOff = pixIdx * 3;
+        const imgOff = (y * img.width + x) * 4;
+        img.data[imgOff] = leds[ledOff];
+        img.data[imgOff + 1] = leds[ledOff + 1];
+        img.data[imgOff + 2] = leds[ledOff + 2];
+        img.data[imgOff + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }, []);
+
+  // Handle mouse/touch painting
+  const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    
+    const scaleX = PREVIEW_COLS / rect.width;
+    const scaleY = Math.ceil(STRIP_WIDTH / PREVIEW_COLS) / rect.height;
+    const px = Math.floor((e.clientX - rect.left) * scaleX);
+    const py = Math.floor((e.clientY - rect.top) * scaleY);
+    const pixIdx = py * PREVIEW_COLS + px;
+    
+    if (pixIdx < 0 || pixIdx >= STRIP_WIDTH) return;
+    
+    const off = pixIdx * 3;
+    paintRef.current.leds[off] = selectedColor[0];
+    paintRef.current.leds[off + 1] = selectedColor[1];
+    paintRef.current.leds[off + 2] = selectedColor[2];
+    
+    redrawCanvas();
+    
+    // Immediate re-preview feedback
+    if (workerReady) {
+      const code = generateStripCode(paintRef.current.leds, mode, fps);
+      worker.postMessage({ type: "parse", code } as PageToWorkerMessage);
+    }
+  }, [selectedColor, mode, fps, redrawCanvas, workerReady]);
+
+  // Worker message pump
   useEffect(() => {
-    let rafId: number | null = null;
-    let pendingFrame: { data: ArrayBuffer; width: number; height: number } | null = null;
-
-    const flush = () => {
-      rafId = null;
-      const msg = pendingFrame;
-      pendingFrame = null;
-      if (!msg || !ctxRef.current) return;
-      const imgData = new ImageData(new Uint8ClampedArray(msg.data), msg.width, msg.height);
-      ctxRef.current.putImageData(imgData, 0, 0);
-    };
-
-    const onMessage = (event: MessageEvent<WorkerToPageMessage>) => {
-      const msg = event.data;
+    const onMsg = (ev: MessageEvent<WorkerToPageMessage>) => {
+      const msg = ev.data;
       switch (msg.type) {
-        case "draw":
-          pendingFrame = {
-            data: msg.data,
-            width: msg.width,
-            height: msg.height,
-          };
-          if (rafId === null) rafId = requestAnimationFrame(flush);
+        case "draw": {
+          const ctx = ctxRef.current;
+          if (!ctx) break;
+          const img = ctx.createImageData(msg.width, msg.height);
+          img.data.set(new Uint8ClampedArray(msg.data));
+          ctx.putImageData(img, 0, 0);
           break;
+        }
         case "parsed":
-          setParseError(null);
-          break;
-        case "parseError":
-          setParseError(msg.error?.message ?? "unknown error");
-          break;
-        case "runtimeError":
-          setParseError(msg.error?.message ?? "runtime error");
+          setWorkerReady(true);
           break;
       }
     };
-
-    worker.addEventListener("message", onMessage);
-    return () => {
-      worker.removeEventListener("message", onMessage);
-      if (rafId !== null) cancelAnimationFrame(rafId);
-    };
+    worker.addEventListener("message", onMsg);
+    return () => worker.removeEventListener("message", onMsg);
   }, []);
 
-  // Send current generated code to worker for preview
   const renderPreview = useCallback(() => {
-    const msg: PageToWorkerMessage = { type: "parse", code: generatedCode };
-    worker.postMessage(msg);
-    // Also start the render loop (worker auto-starts on parse)
-    const ctrlMsg: PageToWorkerMessage = { type: "renderControl", running: true };
-    worker.postMessage(ctrlMsg);
-  }, [generatedCode]);
+    if (!generatedCode || !workerReady) return;
+    worker.postMessage({
+      type: "parse",
+      code: generatedCode,
+    } as PageToWorkerMessage);
+  }, [generatedCode, workerReady]);
 
-  // Auto-preview on mount and when code changes
   useEffect(() => {
-    if (generatedCode) {
-      renderPreview();
-    }
-  }, [generatedCode]);
-
-  // Paint handler: click/drag adjusts base color based on position
-  const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const nx = (e.clientX - rect.left) / rect.width;  // 0-1
-    const ny = (e.clientY - rect.top) / rect.height;  // 0-1
-
-    // Map position to a color shift: X controls red/green balance, Y controls blue
-    const r = Math.round(nx * 255);
-    const g = Math.round((1 - nx) * 180);
-    const b = Math.round(ny * 255);
-    setBaseColor([r, g, b]);
-    // Trigger immediate re-render so the user sees feedback on click/drag.
-    // The generatedCode effect will fire because baseColor changed, but we
-    // also force it here for instant response without waiting for React batching.
-    setTimeout(() => {
-      const msg: PageToWorkerMessage = { type: "parse", code: generateAnarchyCode({ gridWidth: DEFAULT_W, gridHeight: DEFAULT_H, patternType: patternType, baseColor: [r, g, b], speed, phase }) };
-      worker.postMessage(msg);
-    }, 0);
-  }, [patternType, speed, phase]);
+    if (generatedCode && workerReady) renderPreview();
+  }, [generatedCode, workerReady, renderPreview]);
 
   // Send to device
   const onSend = useCallback(async () => {
@@ -208,118 +320,126 @@ export function Builder() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: generatedCode,
-          mode: "repeat",
-          grid_width: gridWidth,
-          speed: speed,
+          mode: mode === "static" ? "repeat" : mode,
+          grid_width: 56,
+          speed: fps / 10,
         }),
       });
       if (!resp.ok) {
-        const err = await resp.json().catch(() => ({ error: { message: resp.statusText } })) as { error?: { message?: string } };
-        setSendStatus(`error: ${err?.error?.message ?? resp.status}`);
+        const err = await resp.json().catch(() => ({ error: "unknown" }));
+        setSendStatus(`error: ${(err as Record<string, unknown>).error ?? resp.statusText}`);
         return;
       }
       setSendStatus("sent ✓");
-      setTimeout(() => setSendStatus(""), 3000);
     } catch (e) {
-      setSendStatus(`failed: ${e instanceof Error ? e.message : String(e)}`);
+      setSendStatus(`network error: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [generatedCode, gridWidth, speed]);
+  }, [generatedCode, mode, fps]);
+
+  // Clear all LEDs
+  const clearAll = useCallback(() => {
+    paintRef.current.leds.fill(0);
+    redrawCanvas();
+    if (workerReady) renderPreview();
+  }, [redrawCanvas, workerReady, renderPreview]);
+
+  // Fill entire strip with current color
+  const fillAll = useCallback(() => {
+    const leds = paintRef.current.leds;
+    for (let i = 0; i < leds.length; i += 3) {
+      leds[i] = selectedColor[0];
+      leds[i + 1] = selectedColor[1];
+      leds[i + 2] = selectedColor[2];
+    }
+    redrawCanvas();
+    if (workerReady) renderPreview();
+  }, [selectedColor, redrawCanvas, workerReady, renderPreview]);
 
   return (
     <div className="app">
-      <div className="toolbar">
+      <nav className="toolbar">
         <button onClick={() => navigate("/")}>← Gallery</button>
         <button onClick={renderPreview}>Re-Preview</button>
-        <button onClick={onSend} disabled={!!sendStatus}>
-          Send to Device
-        </button>
-        {sendStatus && <span className="status-pill">{sendStatus}</span>}
-        {parseError && <span className="status-pill" style={{ color: "#f66" }}>⚠ {parseError}</span>}
-        <span className="spacer" />
+        <button onClick={onSend}>Send to Device</button>
+        <span className="status">{sendStatus}</span>
+      </nav>
 
-        <label className="control-label">
-          Pattern
-          <select value={patternType} onChange={(e) => setPatternType(e.target.value as PatternType)}>
-            <option value="solid">Solid Color</option>
-            <option value="wave">Wave</option>
-            <option value="pulse">Pulse</option>
-            <option value="gradient">Gradient</option>
-            <option value="rainbow">Rainbow</option>
-          </select>
-        </label>
-
-        <label className="control-label">
-          Speed
-          <input
-            type="range"
-            min={1}
-            max={60}
-            value={speed}
-            onChange={(e) => setSpeed(Number(e.target.value))}
-            style={{ width: 80 }}
-          />
-          <input
-            type="number"
-            min={1}
-            max={100}
-            value={speed}
-            onChange={(e) => { const n = Number(e.target.value); if (!isNaN(n)) setSpeed(n); }}
-            style={{ width: 50 }}
-          />
-        </label>
-
-        <label className="control-label">
-          Phase
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={phase}
-            onChange={(e) => setPhase(Number(e.target.value))}
-            style={{ width: 80 }}
-          />
-        </label>
-
-        <div className="color-picker-row">
-          {PRESET_COLORS.map(({ label, color }) => (
-            <button
-              key={label}
-              className="color-swatch"
-              style={{ backgroundColor: `rgb(${color.join(",")})` }}
-              title={label}
-              onClick={() => setBaseColor(color)}
+      <div className="builder-layout">
+        {/* Painting controls */}
+        <div className="builder-controls">
+          <fieldset>
+            <legend>Brush Color</legend>
+            <input
+              type="color"
+              value={rgbToHex(selectedColor)}
+              onChange={e => setSelectedColor(hexToRGB(e.target.value))}
             />
-          ))}
-        </div>
-      </div>
+            <span className="stop-rgb">[{selectedColor.join(", ")}]</span>
+          </fieldset>
 
-      {parseError && (
-        <div className="errorBanner">
-          <span>Parse error: </span>
-          <span>{parseError}</span>
-        </div>
-      )}
+          <fieldset>
+            <legend>Animation Mode</legend>
+            <select value={mode} onChange={e => setMode(e.target.value as AnimationMode)}>
+              <option value="static">Static (painted only)</option>
+              <option value="scroll_left">Scroll Left</option>
+              <option value="scroll_right">Scroll Right</option>
+              <option value="shimmer">Shimmer (back & forth)</option>
+              <option value="pulse">Pulse (brightness envelope)</option>
+              <option value="sparkle">Sparkle (random twinkle)</option>
+            </select>
+          </fieldset>
 
-      <div className="editorBlock">
-        <div className="editorPane" style={{ flexDirection: "column", gap: 8 }}>
-          <div className="code-output" style={{ flex: 1, overflow: "auto", padding: 8, background: "#1e1e1e", borderRadius: 4 }}>
-            <pre style={{ margin: 0, fontSize: 12, whiteSpace: "pre-wrap" }}>{generatedCode}</pre>
-          </div>
+          <fieldset>
+            <legend>Speed: {fps} FPS</legend>
+            <input
+              type="range"
+              min={1}
+              max={60}
+              value={fps}
+              onChange={e => setFps(Number(e.target.value))}
+            />
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={fps}
+              onChange={e => setFps(Math.max(1, Math.min(60, Number(e.target.value))))}
+              style={{ width: "4em" }}
+            />
+            <p className="hint">Lower = slower, more ambient. Backend handles LED refresh.</p>
+          </fieldset>
+
+          <fieldset>
+            <legend>Actions</legend>
+            <button onClick={clearAll}>Clear All</button>
+            <button onClick={fillAll}>Fill with Brush</button>
+          </fieldset>
         </div>
-        <div className="previewPane">
+
+        {/* Preview + Paint surface */}
+        <div className="preview-pane">
           <canvas
             ref={canvasRef}
             className="previewCanvas"
-            width={gridWidth}
-            height={gridHeight}
-            onMouseDown={handlePaint}
-            onMouseMove={(e) => { if (e.buttons === 1) handlePaint(e); }}
+            onMouseDown={(e) => { setIsDrawing(true); handlePaint(e); }}
+            onMouseMove={(e) => { if (isDrawing) handlePaint(e); }}
+            onMouseUp={() => setIsDrawing(false)}
+            onMouseLeave={() => setIsDrawing(false)}
           />
-          <div className="previewNote">
-            Click/drag to adjust colors · Pattern: {patternType} · W={gridWidth} · Speed={speed}
-          </div>
+          <p className="caption">
+            Paint on the strip below · {PREVIEW_COLS}×{Math.ceil(STRIP_WIDTH / PREVIEW_COLS)} preview · 
+            {mode} · {fps} FPS
+          </p>
+          {parseError && <pre className="errorBanner">{parseError}</pre>}
         </div>
+
+        {/* Generated code */}
+        <details className="code-pane">
+          <summary>Generated Anarchy Code</summary>
+          <pre>{generatedCode || "(waiting...)"}</pre>
+        </details>
       </div>
     </div>
   );
 }
+

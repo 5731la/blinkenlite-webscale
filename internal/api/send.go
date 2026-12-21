@@ -108,9 +108,6 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		switch {
-		case errors.Is(err, sender.ErrConcurrencyCap):
-			w.Header().Set("Retry-After", "5")
-			writeJSON(w, http.StatusTooManyRequests, apiError("concurrent send limit reached"))
 		case errors.Is(err, sender.ErrInvalidAddr),
 			errors.Is(err, sender.ErrCodeTooLarge),
 			errors.Is(err, sender.ErrCodeHasNUL),

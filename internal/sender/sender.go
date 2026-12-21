@@ -30,7 +30,6 @@ var (
 	ErrCodeTooLarge    = errors.New("sender: code exceeds size limit")
 	ErrCodeHasNUL      = errors.New("sender: code contains NUL byte")
 	ErrBadGridWidth    = errors.New("sender: grid width out of range")
-	ErrConcurrencyCap   = errors.New("sender: concurrent send limit reached")
 	ErrNotFound        = errors.New("sender: send not found")
 	ErrCLIUnavailable  = errors.New("sender: blinkenlite-cli not available")
 )
@@ -341,30 +340,17 @@ func (m *Manager) Start(req Request) (*Send, error) {
 	if !strings.Contains(addr, ":") {
 		addr += ":1234"
 	}
-
 	// Stop any existing active sends — the device plays one stream at a time,
 	// so a new request implicitly replaces the old one rather than hitting a
-	// concurrency error.
+	// concurrency error. No cap: we always replace, never accumulate.
 	m.mu.Lock()
 	for _, s := range m.sends {
 		select {
 		case <-s.done:
+			delete(m.sends, s.ID)
 		default:
 			s.Stop()
 		}
-	}
-	// Remove finished entries from the map to keep it tidy.
-	for id, s := range m.sends {
-		select {
-		case <-s.done:
-			delete(m.sends, id)
-		default:
-		}
-	}
-	active := len(m.sends)
-	if active >= m.maxConc {
-		m.mu.Unlock()
-		return nil, ErrConcurrencyCap
 	}
 	// Lock held through map insertion below; unlocked once at line ~422.
 	id := genUUIDv4()

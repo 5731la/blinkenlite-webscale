@@ -130,20 +130,24 @@ func TestManager_StartCreatesFileAndCleansUp(t *testing.T) {
 	}
 }
 
-func TestManager_ConcurrencyCap(t *testing.T) {
+func TestManager_ConcurrencyAutoReplace(t *testing.T) {
 	tmp := t.TempDir()
 	fakeCLI := filepath.Join(tmp, "slow.sh")
 	_ = os.WriteFile(fakeCLI, []byte("#!/bin/sh\nsleep 5\n"), 0o755)
 	m, _ := NewManager(fakeCLI, tmp, 1, "127.0.0.1:1234")
-	_, err := m.Start(Request{Code: "r=1;", Mode: ModeRepeat})
+	s1, err := m.Start(Request{Code: "r=1;", Mode: ModeRepeat})
 	if err != nil {
 		t.Fatalf("first start: %v", err)
 	}
-	_, err = m.Start(Request{Code: "r=2;", Mode: ModeRepeat})
-	if err != ErrConcurrencyCap {
-		t.Errorf("expected ErrConcurrencyCap on second concurrent start, got %v", err)
+	// Second start should auto-stop the first and succeed.
+	s2, err := m.Start(Request{Code: "r=2;", Mode: ModeRepeat})
+	if err != nil {
+		t.Fatalf("second start (should auto-replace): %v", err)
 	}
+	// Wait for first to finish (it was stopped).
+	<-s1.Done()
 	m.Cleanup()
+	_ = s2
 }
 
 func TestSweepOrphansRemovesOldFiles(t *testing.T) {
