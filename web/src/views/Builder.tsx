@@ -466,7 +466,7 @@ export function Builder() {
         <button onClick={() => { setPaused(p => !p); }} title={paused ? "Resume preview" : "Pause preview"}>
           {paused ? "▶ Resume" : "⏸ Pause"}
         </button>
-        <button onClick={renderPreview}>Re-Preview</button>
+        <button onClick={() => { setPaused(false); renderPreview(); }}>Re-Preview</button>
         <button onClick={onSend}>Send to Device</button>
         <span className="status">{sendStatus}</span>
       </nav>
