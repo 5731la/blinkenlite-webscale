@@ -269,6 +269,8 @@ export function Builder() {
   const [generatedCode, setGeneratedCode] = useState("");
   const [lastGenContext, setLastGenContext] = useState<{prompt: string; messages: any[]; rawOutput: string} | null>(null);
   const [feedbackSent, setFeedbackSent] = useState<"up"|"down"|null>(null);
+  const [showComment, setShowComment] = useState(false);
+  const [feedbackComment, setFeedbackComment] = useState("");
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
@@ -522,11 +524,12 @@ export function Builder() {
           raw_output: lastGenContext.rawOutput,
           final_code: generatedCode,
           rating,
+          comment: feedbackComment.trim() || undefined,
         }),
       });
       setFeedbackSent(rating === 1 ? "up" : "down");
     } catch { /* non-fatal */ }
-  }, [lastGenContext, generatedCode]);
+  }, [lastGenContext, generatedCode, feedbackComment]);
 
   return (
     <div className="app">
@@ -689,14 +692,24 @@ export function Builder() {
             spellCheck={false}
             style={{ width: "100%", fontFamily: "monospace", fontSize: "0.8em", resize: "vertical", minHeight: "8em" }}
           />
-          <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem", alignItems: "center" }}>
+          <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
             <button onClick={() => sendFeedback(1)} disabled={!lastGenContext || feedbackSent === "up"} title="Good output">
               👍
             </button>
-            <button onClick={() => sendFeedback(-1)} disabled={!lastGenContext || feedbackSent === "down"} title="Bad output">
+            <button onClick={() => { sendFeedback(-1); setShowComment(true); }} disabled={!lastGenContext || feedbackSent === "down"} title="Bad output">
               👎
             </button>
             {feedbackSent && <span className="hint">{feedbackSent === "up" ? "Thanks!" : "Noted."}</span>}
+            {showComment && (
+              <textarea
+                value={feedbackComment}
+                onChange={e => setFeedbackComment(e.target.value)}
+                onBlur={() => { if (feedbackComment.trim()) sendFeedback(feedbackSent === "down" ? -1 : 1); }}
+                placeholder="What could be improved? (optional)"
+                rows={2}
+                style={{ flex: "1 1 200px", minWidth: "180px", fontFamily: "inherit", fontSize: "0.8em", resize: "vertical" }}
+              />
+            )}
           </div>
           <p className="hint">Edit directly; changes take effect on next Re-Preview or Send.</p>
         </details>
