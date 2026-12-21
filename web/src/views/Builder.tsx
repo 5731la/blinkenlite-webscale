@@ -353,13 +353,13 @@ export function Builder() {
           break;
         }
         case "parsed":
-          console.log("[Builder] Worker parsed successfully");
+          setParseError(null);
           break;
         case "runtimeError":
-          console.error("[Builder] Worker runtime error:", msg.error?.message);
+          setParseError(msg.error?.message || "wasm execution error");
           break;
         case "parseError":
-          console.error("[Builder] Worker parse error:", msg.error?.message);
+          setParseError(msg.error?.message || "anarchy parse error");
           break;
       }
     };
@@ -368,19 +368,12 @@ export function Builder() {
   }, []);
 
   const renderPreview = useCallback(() => {
-    if (!generatedCode) {
-      console.log("[Builder] renderPreview: no code yet");
-      return;
-    }
-    console.log("[Builder] Sending parse to worker, code length:", generatedCode.length);
+    if (!generatedCode) return;
     worker.postMessage({ type: "parse", code: generatedCode } as PageToWorkerMessage);
   }, [generatedCode]);
 
   useEffect(() => {
-    if (generatedCode) {
-      console.log("[Builder] generatedCode changed, triggering renderPreview");
-      renderPreview();
-    }
+    if (generatedCode) renderPreview();
   }, [generatedCode, renderPreview]);
   // Send to device
   const onSend = useCallback(async () => {

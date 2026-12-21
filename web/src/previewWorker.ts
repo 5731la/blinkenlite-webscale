@@ -25,9 +25,10 @@ import {
   STRIP_WIDTH,
 } from "./workerTypes";
 
-// Workers cannot resolve relative or bare-path imports; must use absolute URLs.
-// self.location gives us the origin without needing page context.
-const WASM_PKG_URL = `${self.location.origin}/wasm/anarchy_web.js`;
+// The wasm package URL is provided by the main thread via an "init" message.
+// This avoids dynamic-import resolution issues inside module workers where
+// self.location.origin may not be reliable or import() may fail silently.
+let wasmPkgUrl = "";
 
 interface AnarchyModule {
   init(): Promise<unknown>;
@@ -44,32 +45,38 @@ interface AnarchyModule {
 }
 
 let anarchy: AnarchyModule | null = null;
+let pendingCode: string | null = null;
 
-async function start() {
+async function start(url: string) {
   try {
-    // Runtime-selected module URL: the wasm pkg is copied into public/wasm at
-    // build time and fetched at runtime from wherever the site is served. A
-    // static import would inline it into the bundle and fail outright when
-    // the file has not been built yet.
-    const mod = await import(/* @vite-ignore */ WASM_PKG_URL);
-    // wasm-bindgen generates a NAMED `init` that reads internals before the
-    // module is instantiated; the DEFAULT export (__wbg_init) is the actual
-    // async initializer that loads + instantiates the wasm binary. Calling
-    // the named one throws "Cannot read properties of undefined".
+    // Dynamic import required: wasm pkg URL is runtime-selected (served from /wasm/)
+    // and cannot be statically imported because it depends on deployment topology.
+    const mod = await import(/* @vite-ignore */ url);
     if (typeof mod.default === "function") {
       await mod.default();
     } else {
       await mod.init();
     }
     anarchy = mod as unknown as AnarchyModule;
-  } catch {
-    // No wasm package available (dev without wasm-pack build yet). The UI
-    // still works for editing; preview just won't render.
-    return;
+    sendMessage({ type: "parsed", code: "" });
+    // Auto-replay any program that arrived while we were loading.
+    if (pendingCode && !running) {
+      const result = parse(pendingCode);
+      if (result.parsed) {
+        running = true;
+        run();
+      }
+    }
+  } catch (err) {
+    sendMessage({
+      type: "runtimeError",
+      error: {
+        location: "None",
+        message: `wasm load failed: ${err instanceof Error ? err.message : String(err)}`,
+        error_type: "Runtime",
+      },
+    });
   }
-  // Notify the page that a fresh program should be loaded (worker cannot
-  // hold the authoritative code; App re-sends it via "parse").
-  sendMessage({ type: "parsed", code: "" });
 }
 
 // Preview grid defaults to the W-column authoring space; H covers the full
@@ -199,11 +206,19 @@ function sendMessage(data: WorkerToPageMessage) {
 self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
   const data = event.data;
   switch (data.type) {
+    case "init": {
+      wasmPkgUrl = data.wasmUrl;
+      start(wasmPkgUrl);
+      break;
+    }
     case "parse": {
+      if (!anarchy) {
+        // Wasm still loading; retain code for replay after init completes.
+        pendingCode = data.code;
+        break;
+      }
       const result = parse(data.code);
-      // Auto-start the loop after a successful parse (reference worker.ts
-      // kicks run() in start()).
-      if (result.parsed && anarchy && !running) {
+      if (result.parsed && !running) {
         running = true;
         run();
       }
@@ -222,13 +237,9 @@ self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
     }
     case "setFps": {
       const fps = Math.max(1, Math.min(60, data.fps));
-      // Fractional ticks-per-frame: 30Hz tick interval / desired fps.
-      // e.g. 25fps -> 1.2, 5fps -> 6; accumulator carries the remainder.
       ticksPerFrame = Math.max(0.5, 30 / fps);
       tickAccumulator = 0;
       break;
     }
   }
 });
-
-start();
