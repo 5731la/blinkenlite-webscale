@@ -4,6 +4,7 @@ package altcha
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,9 +81,16 @@ func (m *Middleware) GenerateChallenge() (*altcha.Challenge, error) {
 }
 
 // VerifyPayload validates a client-submitted solution.
+// The altcha JS widget v3 sends the payload as a base64-encoded JSON string
+// (btoa(JSON.stringify({challenge, solution}))), so we must decode before parsing.
 func (m *Middleware) VerifyPayload(payloadJSON string) error {
+	raw := []byte(payloadJSON)
+	// Try base64 decode first; if it fails, treat as raw JSON.
+	if decoded, err := base64.StdEncoding.DecodeString(payloadJSON); err == nil {
+		raw = decoded
+	}
 	var p altcha.Payload
-	if err := json.Unmarshal([]byte(payloadJSON), &p); err != nil {
+	if err := json.Unmarshal(raw, &p); err != nil {
 		return fmt.Errorf("altcha: invalid payload JSON: %w", err)
 	}
 	result, err := altcha.VerifySolution(altcha.VerifySolutionOptions{
