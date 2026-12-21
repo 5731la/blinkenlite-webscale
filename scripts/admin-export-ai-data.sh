@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 # admin-export-ai-data.sh — Export AI-generated content and feedback for admin review.
 # Usage: ./scripts/admin-export-ai-data.sh [output_dir]
+# Config: sources deploy/.env for DATABASE_URL (or set DATABASE_URL env var).
 set -euo pipefail
 
-DB_URL="${DATABASE_URL:-postgres://blinken@localhost:5439/blinkenlite?sslmode=disable}"
+# Auto-load deploy/.env if it exists (allows bare `./scripts/...` invocation)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/../deploy/.env"
+[ -f "$ENV_FILE" ] && set -a && source "$ENV_FILE" && set +a
+
+DB_URL="${DATABASE_URL:?DATABASE_URL not set in environment or deploy/.env}"
 OUTDIR="${1:-./ai-export-$(date +%Y%m%d-%H%M%S)}"
 mkdir -p "$OUTDIR"
 

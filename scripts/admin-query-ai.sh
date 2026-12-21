@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # admin-query-ai.sh — Interactive CLI for querying AI generation data.
 # Usage: ./scripts/admin-query-ai.sh [command] [args...]
+# Config: sources deploy/.env for DATABASE_URL (or set DATABASE_URL env var).
 set -euo pipefail
 
-DB_URL="${DATABASE_URL:-postgres://blinken@localhost:5439/blinkenlite?sslmode=disable}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/../deploy/.env"
+[ -f "$ENV_FILE" ] && set -a && source "$ENV_FILE" && set +a
+
+DB_URL="${DATABASE_URL:?DATABASE_URL not set in environment or deploy/.env}"
 
 show_help() {
     cat <<'EOF'
