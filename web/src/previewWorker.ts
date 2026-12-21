@@ -114,7 +114,10 @@ function renderFrame(width: number, height: number): { pixels: Uint8Array; frame
   const size = width * height * 4;
   const image = ensureBuffer(size);
   try {
-    anarchy.execute(image, width, height, Date.now() - timeBase, random);
+    // Match CLI time semantics: CLI sets time = 1000 * frame / 27 at ~30 Hz,
+    // giving ~1111 time-units/sec. Preview passes elapsed_ms * 1000/(27*30)
+    // so presets animate at identical rates in browser and on hardware.
+    anarchy.execute(image, width, height, (Date.now() - timeBase) * 1000 / (27 * 30), random);
   } catch (err) {
     if (err && typeof err === "object" && (err as WebError).error_type) {
       sendMessage({ type: "runtimeError", error: err as WebError });

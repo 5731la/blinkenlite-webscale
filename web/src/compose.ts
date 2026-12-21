@@ -49,8 +49,9 @@ export function composeProgram(patternCode: string, opts: ComposeOptions): strin
   lines.push(`// mode=${opts.mode} width=${W} speed=${speed}`);
   lines.push(`ROW  = (x / ${W}) & 4294967295;`);
   lines.push("COL  = x - ROW * " + W + ";");
-  lines.push(`OFF  = ((time * ${speed}) % 27.0) % ${W};`);
-  lines.push(`SHIM_RAW = ((time * ${speed}) % 27.0) % (${W} * 2);`);
+  lines.push(`TIME = (time * ${speed}) / 27.0;`);
+  lines.push(`OFF  = ((TIME) % ${W});`);
+  lines.push(`SHIM_RAW = ((TIME) % (${W} * 2));`);
   lines.push(`SHIM = abs(SHIM_RAW - ${W});`);
   lines.push("x = " + transformX + ";");
   lines.push("y = ROW;");
