@@ -474,9 +474,9 @@ export function Builder() {
     }
   }, [paused]);
 
-  useEffect(() => {
-    if (generatedCode && !paused) renderPreview();
-  }, [generatedCode, renderPreview, paused]);
+  // Preview is triggered explicitly via the "Re-Preview" button, not on every
+  // generatedCode change. Auto-firing on each keystroke produced noisy parse
+  // feedback while the user was actively editing.
   // Send to device
   const onSend = useCallback(async () => {
     setSendStatus("sending…");
@@ -576,13 +576,15 @@ export function Builder() {
         setAiGenerated(true);
         setFeedbackSent(null);
         setParseError(null);
+        // Auto-preview after successful generation (not on every keystroke).
+        renderPreview();
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Generation failed");
     } finally {
       setAiLoading(false);
     }
-  }, [aiPrompt, aiLoading, altchaPayload]);
+  }, [aiPrompt, aiLoading, altchaPayload, renderPreview]);
 
   // Explicit altcha challenge solving with visible progress
   const handleSolveAltcha = useCallback(async () => {
