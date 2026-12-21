@@ -212,7 +212,7 @@ export function Builder() {
     const code = generateStripCode(paintRef.current.leds, mode, speedMult, previewCols);
     setGeneratedCode(code);
     setParseError(null);
-  }, [mode, speedMult]);
+  }, [mode, speedMult, previewCols]);
 
 
 
@@ -254,7 +254,7 @@ export function Builder() {
       }
     }
     ctx.putImageData(img, 0, 0);
-  }, []);
+  }, [previewCols]);
 
   // Handle mouse/touch painting
   const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -324,7 +324,7 @@ export function Builder() {
         body: JSON.stringify({
           code: generatedCode,
           mode: mode === "static" ? "repeat" : mode,
-          grid_width: 56,
+          grid_width: previewCols,
           speed: speedMult,
         }),
       });
@@ -337,7 +337,7 @@ export function Builder() {
     } catch (e) {
       setSendStatus(`network error: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [generatedCode, mode, speedMult]);
+  }, [generatedCode, mode, speedMult, previewCols]);
 
   // Clear all LEDs
   const clearAll = useCallback(() => {
@@ -441,6 +441,7 @@ export function Builder() {
           <canvas
             ref={canvasRef}
             className="previewCanvas"
+            style={{ aspectRatio: `${STRIP_WIDTH} / ${Math.ceil(STRIP_WIDTH / previewCols)}` }}
             onMouseDown={(e) => { setIsDrawing(true); handlePaint(e); }}
             onMouseMove={(e) => { if (isDrawing) handlePaint(e); }}
             onMouseUp={() => setIsDrawing(false)}
