@@ -62,75 +62,59 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
   switch (mode) {
     case "static":
       if (wrapMode === "bounce") {
-        // Triangle wave: bounce back and forth
         code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
         code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
         code += `SRC = (x + TRI) % ${stripLen};\n`;
       } else {
-        // Linear repeat: scroll continuously (default right)
         code += `OFF = (TIME % ${stripLen});\n`;
         code += `SRC = (x + OFF) % ${stripLen};\n`;
       }
-      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
     case "scroll_left":
       code += `OFF = (TIME % ${stripLen});\n`;
       code += `SRC = (x + OFF) % ${stripLen};\n`;
-      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
     case "scroll_right":
       code += `OFF = (TIME % ${stripLen});\n`;
       code += `SRC = (${stripLen} - x + OFF) % ${stripLen};\n`;
-      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
     case "shimmer":
       code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
       code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
       code += `SRC = (x + TRI) % ${stripLen};\n`;
-      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      code += emitStaticColors(leds, "SRC", undefined, stripLen);
       break;
     case "pulse": {
-      // Per-LED phase offset via small-multiplier hash of (x, time).
-      // All intermediates < 2^24 to stay exact in f32. Multipliers < 256
-      // ensure products like x*251 + time*253 stay well under 16M.
       code += `H = ((x * 251 + time * 253) & 16383);\n`;
       code += `H = ((H * 257 + 127) & 16383);\n`;
       code += `H = ((H * 259 + 89) & 16383);\n`;
       code += `PHASE = (((H ^ (H >> 3)) * 131) & 4095) / 4096 * 6.283185;\n`;
       code += `PULSE = sin(TIME * 0.3 + PHASE) * 0.5 + 0.5;\n`;
       code += `BRIGHT = PULSE * 255;\n`;
-      emitStaticColors(code, leds, "x", "BRIGHT", stripLen);
+      code += emitStaticColors(leds, "x", "BRIGHT", stripLen);
       break;
     }
     case "sparkle": {
-      // Genuine per-LED-per-frame randomness via small-multiplier LFSR hash.
-      // Three independent streams (R/G/B) with different odd multipliers and
-      // shift patterns ensure no two LEDs or channels ever flash simultaneously.
-      // High exponent (**8) creates sharp flash peaks with long dark gaps.
       const SEED = `((x * 251 + time * 253) & 16383)`;
-      
-      // R stream
       code += `HR = (${SEED});\n`;
       code += `HR = ((HR * 257 + 127) & 16383);\n`;
       code += `HR = ((HR * 259 + 89) & 16383);\n`;
       code += `TW_R = ((((HR ^ (HR >> 3)) * 131) & 255) / 255) ** 8;\n`;
-      
-      // G stream: different multiplier chain
       code += `HG = (((${SEED}) * 263 + 191) & 16383);\n`;
       code += `HG = ((HG * 269 + 211) & 16383);\n`;
       code += `TW_G = ((((HG ^ (HG >> 5)) * 137) & 255) / 255) ** 8;\n`;
-      
-      // B stream: third distinct pattern
       code += `HB = (((${SEED}) * 271 + 223) & 16383);\n`;
       code += `HB = ((HB * 277 + 229) & 16383);\n`;
       code += `TW_B = ((((HB ^ (HB >> 7)) * 139) & 255) / 255) ** 8;\n`;
-      
       code += `FADE = sin(TIME * 0.15) * 0.3 + 0.7;\n`;
       code += `LUM_R = TW_R * FADE * 200;\n`;
       code += `LUM_G = TW_G * FADE * 200;\n`;
       code += `LUM_B = TW_B * FADE * 200;\n`;
       code += `BASE_LUM = 20;\n`;
-      emitBlendedColors(code, leds, "LUM_R", "LUM_G", "LUM_B", stripLen);
+      code += emitBlendedColors(leds, "LUM_R", "LUM_G", "LUM_B", stripLen);
       break;
     }
   }
@@ -144,12 +128,12 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
 // Uses (& 255) bitwise AND for u8 clamping instead of relying on implicit truncation.
 // Supports optional brightness modulation via brightVar parameter.
 function emitStaticColors(
-  code: string,
   leds: Uint8Array,
   idxVar: string,
   brightVar?: string,
   stripLen?: number
-) {
+): string {
+  let code = "";
   const N = stripLen || leds.length / 3;
   const src = idxVar || "x";
   const bright = brightVar ? ` * ${brightVar} / 255` : "";
@@ -167,7 +151,6 @@ function emitStaticColors(
       if (leds[o] !== cr || leds[o + 1] !== cg || leds[o + 2] !== cb) break;
       runEnd++;
     }
-    // Skip pure-black runs unless everything is black
     if ((cr > 0 || cg > 0 || cb > 0) || !hasAnyColor(leds, N)) {
       runs.push({ start: runStart, end: runEnd, r: cr, g: cg, b: cb });
     }
@@ -175,12 +158,9 @@ function emitStaticColors(
   }
 
   if (runs.length === 0) {
-    code += `r = 0;\ng = 0;\nb = 0;\n`;
-    return;
+    return `r = 0;\ng = 0;\nb = 0;\n`;
   }
 
-  // Emit IF conditions and channel parts using unique indexed names.
-  // Boolean expressions evaluate to 1/0 in anarchy, enabling multiplicative masking.
   const rParts: string[] = [];
   const gParts: string[] = [];
   const bParts: string[] = [];
@@ -204,34 +184,29 @@ function emitStaticColors(
     }
   }
 
-  // Sum all parts; each part is already masked by its IF condition.
-  // Final & 255 ensures safe u8 conversion regardless of intermediate values.
   code += `r = (${rParts.join(" + ") || "0"}) & 255;\n`;
   code += `g = (${gParts.join(" + ") || "0"}) & 255;\n`;
   code += `b = (${bParts.join(" + ") || "0"}) & 255;\n`;
+  return code;
 }
 
 // Emit blended colors for sparkle mode with per-channel luminance variables.
 // Each LED computes independent R/G/B twinkle values based on its unique phase,
 // ensuring no two pixels ever flash simultaneously even across 1000+ LEDs.
 function emitBlendedColors(
-  code: string,
   leds: Uint8Array,
   lumR: string,
   lumG: string,
   lumB: string,
   stripLen?: number
-) {
+): string {
+  let code = "";
   const N = stripLen || leds.length / 3;
   
   if (!hasAnyColor(leds, N)) {
-    code += `r = ${lumR};\ng = ${lumG};\nb = ${lumB};\n`;
-    return;
+    return `r = ${lumR};\ng = ${lumG};\nb = ${lumB};\n`;
   }
 
-  // Average painted colors weighted by luminance contribution.
-  // In sparkle mode, most LEDs are dark; we blend toward the dominant hue
-  // while preserving per-LED phase relationships.
   let totalR = 0, totalG = 0, totalB = 0, count = 0;
   for (let i = 0; i < N * 3; i += 3) {
     if (leds[i] > 0 || leds[i + 1] > 0 || leds[i + 2] > 0) {
@@ -252,6 +227,7 @@ function emitBlendedColors(
   } else {
     code += `r = ${lumR};\ng = ${lumG};\nb = ${lumB};\n`;
   }
+  return code;
 }
 
 function hasAnyColor(leds: Uint8Array, len?: number): boolean {
@@ -343,6 +319,12 @@ export function Builder() {
     setGeneratedCode(code);
   }, [selectedColor, mode, speedMult, stripLen, wrapMode, redrawCanvas]);
 
+  // Send init to worker so it loads the wasm module. Must happen before any parse messages.
+  useEffect(() => {
+    console.log("[Builder] Sending init to worker");
+    worker.postMessage({ type: "init", wasmUrl: `${window.location.origin}/wasm/anarchy_web.js` });
+  }, []);
+
   // Worker message pump
   useEffect(() => {
     const onMsg = (ev: MessageEvent<WorkerToPageMessage>) => {
@@ -351,8 +333,6 @@ export function Builder() {
         case "draw": {
           const ctx = ctxRef.current;
           if (!ctx) break;
-          // Worker renders in W×H grid; flatten row-major into 1D strip.
-          // Each LED index maps to one column in the output canvas.
           const totalPixels = msg.width * msg.height;
           const outImg = ctx.createImageData(stripLen, 24);
           const src = new Uint8ClampedArray(msg.data);
@@ -361,7 +341,6 @@ export function Builder() {
             const r = src[srcOff];
             const g = src[srcOff + 1];
             const b = src[srcOff + 2];
-            // Fill all 24 rows of this LED's column with same color
             for (let y = 0; y < 24; y++) {
               const dstOff = (y * stripLen + i) * 4;
               outImg.data[dstOff] = r;
@@ -374,6 +353,13 @@ export function Builder() {
           break;
         }
         case "parsed":
+          console.log("[Builder] Worker parsed successfully");
+          break;
+        case "runtimeError":
+          console.error("[Builder] Worker runtime error:", msg.error?.message);
+          break;
+        case "parseError":
+          console.error("[Builder] Worker parse error:", msg.error?.message);
           break;
       }
     };
@@ -382,14 +368,20 @@ export function Builder() {
   }, []);
 
   const renderPreview = useCallback(() => {
-    if (!generatedCode) return;
+    if (!generatedCode) {
+      console.log("[Builder] renderPreview: no code yet");
+      return;
+    }
+    console.log("[Builder] Sending parse to worker, code length:", generatedCode.length);
     worker.postMessage({ type: "parse", code: generatedCode } as PageToWorkerMessage);
   }, [generatedCode]);
 
   useEffect(() => {
-    if (generatedCode) renderPreview();
+    if (generatedCode) {
+      console.log("[Builder] generatedCode changed, triggering renderPreview");
+      renderPreview();
+    }
   }, [generatedCode, renderPreview]);
-
   // Send to device
   const onSend = useCallback(async () => {
     setSendStatus("sending…");
