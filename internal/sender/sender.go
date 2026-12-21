@@ -185,9 +185,11 @@ func NewManager(cliPath, dataDir string, maxConc int, defaultAddr string) (*Mana
 	if err := os.MkdirAll(sendDir, 0o700); err != nil {
 		return nil, fmt.Errorf("sender: create send dir: %w", err)
 	}
-	if _, err := exec.LookPath(cliPath); err != nil {
+	resolved, err := resolveCLI(cliPath)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %s", ErrCLIUnavailable, cliPath)
 	}
+	cliPath = resolved
 	m := &Manager{
 		cliPath:     cliPath,
 		dataDir:     sendDir,
@@ -197,6 +199,36 @@ func NewManager(cliPath, dataDir string, maxConc int, defaultAddr string) (*Mana
 	}
 	m.sweepOrphans()
 	return m, nil
+}
+
+// resolveCLI finds the blinkenlite-cli binary: an explicit path or absolute
+// path is used as-is (must be executable); a bare name is resolved via PATH,
+// then via the vendored snapshot build output. Returns ErrCLIUnavailable if
+// none is found.
+func resolveCLI(p string) (string, error) {
+	if strings.HasPrefix(p, "/") {
+		// Absolute path: use directly.
+		if _, err := os.Stat(p); err == nil {
+			return p, nil
+		}
+		return "", fmt.Errorf("not found: %s", p)
+	}
+	if found, err := exec.LookPath(p); err == nil {
+		return found, nil
+	}
+	// Vendor fallback: built from vendor-snapshots by refresh-vendor-snapshots.sh.
+	candidates := []string{
+		filepath.Join("vendor-snapshots", "blinkenlite", "target", "release", p),
+	}
+	if exe, err := os.Executable(); err == nil {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "vendor-snapshots", "blinkenlite", "target", "release", p))
+	}
+	for _, c := range candidates {
+		if _, err := os.Stat(c); err == nil {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("not found in PATH or vendor snapshots: %s", p)
 }
 
 // sweepOrphans deletes send files older than orphanAge. Called at startup.
