@@ -297,9 +297,9 @@ export function Builder() {
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [altchaReady, setAltchaReady] = useState(false); // Forces re-render after async config load
   const [altchaSolving, setAltchaSolving] = useState(false);
   const [altchaPayload, setAltchaPayload] = useState<string | null>(null);
-  // Regenerate code when inputs change.
   // When AI-generated, preserve user edits and only apply structural transforms (speed/correction).
   // When paint-derived, full regeneration from buffer on any setting change.
   useEffect(() => {
@@ -398,8 +398,11 @@ export function Builder() {
     setAiGenerated(false);
   }, [selectedColor, mode, speedMult, stripLen, shimmyFreq, colorCorrected, redrawCanvas]);
 
-  // Initialize altcha config on mount (fetches /api/config, sets enabled flag).
-  useEffect(() => { initAltcha(); }, []);
+  // Initialize altcha config on mount. initAltcha() is async and sets a module-level
+  // variable that doesn't trigger React re-renders, so we force one via setAltchaReady
+  // after it resolves. Without this, the button never appears even when server has
+  // altchaEnabled=true.
+  useEffect(() => { initAltcha().then(() => setAltchaReady(true)); }, []);
 
   // Send init to worker so it loads the wasm module. Must happen before any parse messages.
   useEffect(() => {
@@ -762,7 +765,7 @@ export function Builder() {
               rows={3}
               style={{ width: "100%", resize: "vertical", fontSize: "0.85em" }}
             />
-            {isAltchaEnabled() && (
+            {altchaReady && isAltchaEnabled() && (
               <div style={{ marginTop: "0.4rem", display: "flex", alignItems: "center", gap: "0.5em" }}>
                 <button
                   onClick={handleSolveAltcha}
