@@ -25,7 +25,9 @@ import {
   STRIP_WIDTH,
 } from "./workerTypes";
 
-const WASM_PKG_URL = "/wasm/anarchy_web.js";
+// Workers cannot resolve relative or bare-path imports; must use absolute URLs.
+// self.location gives us the origin without needing page context.
+const WASM_PKG_URL = `${self.location.origin}/wasm/anarchy_web.js`;
 
 interface AnarchyModule {
   init(): Promise<unknown>;
@@ -50,8 +52,16 @@ async function start() {
     // static import would inline it into the bundle and fail outright when
     // the file has not been built yet.
     const mod = await import(/* @vite-ignore */ WASM_PKG_URL);
+    // wasm-bindgen generates a NAMED `init` that reads internals before the
+    // module is instantiated; the DEFAULT export (__wbg_init) is the actual
+    // async initializer that loads + instantiates the wasm binary. Calling
+    // the named one throws "Cannot read properties of undefined".
+    if (typeof mod.default === "function") {
+      await mod.default();
+    } else {
+      await mod.init();
+    }
     anarchy = mod as unknown as AnarchyModule;
-    await anarchy.init();
   } catch {
     // No wasm package available (dev without wasm-pack build yet). The UI
     // still works for editing; preview just won't render.
@@ -77,9 +87,12 @@ let frameCount = 0;
 let running = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 
-// ~30 fps, matching the reference app's interval-driven loop. The page-side
-// rAF coalescing drops surplus draws anyway.
-const FRAME_INTERVAL_MS = 1000 / 30;
+// Base tick rate is always ~30 Hz; when user sets a lower preview FPS we
+// duplicate each logical frame by skipping intermediate ticks (frameDupFactor).
+const BASE_TICK_MS = 1000 / 30;
+
+let frameDupFactor = 1; // how many ticks per one real evaluation
+let tickCounter = 0;
 
 // Reused frame buffer (no per-frame allocation). Grows on demand; oversized
 // grids keep their own capacity instead of reallocating every frame.
@@ -108,9 +121,11 @@ function renderFrame(width: number, height: number): { pixels: Uint8Array; frame
     }
     return null;
   }
+  // The Rust binding writes only r/g/b (bytes 0–2); alpha (byte 3) stays at
+  // zero-initialization, making every pixel fully transparent → black canvas.
+  // Force opaque before copying out.
+  for (let i = 3; i < image.length; i += 4) image[i] = 255;
   frameCount += 1;
-  // Copy out: the caller must not observe the reused buffer being clobbered
-  // by the next frame. slice() gives an independent copy cheaply.
   return { pixels: image.slice(), frameCount };
 }
 
@@ -128,6 +143,10 @@ function run() {
   if (timer !== null) return;
   timer = setInterval(() => {
     if (!running || !anarchy) return;
+    tickCounter++;
+    // Only evaluate on every Nth tick (frame duplication for low-fps viewing).
+    if (tickCounter < frameDupFactor) return;
+    tickCounter = 0;
     const result = renderFrame(gridWidth, gridHeight);
     if (!result) return;
     sendMessage({
@@ -137,7 +156,7 @@ function run() {
       height: gridHeight,
       frame_count: result.frameCount,
     });
-  }, FRAME_INTERVAL_MS);
+  }, BASE_TICK_MS);
 }
 
 function stopLoop() {
@@ -195,6 +214,14 @@ self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
       } else {
         stopLoop();
       }
+      break;
+    }
+    case "setFps": {
+      const fps = Math.max(1, Math.min(60, data.fps));
+      // Frame duplication factor: how many 30Hz ticks per one real evaluation.
+      // e.g. 5fps → 30/5 = 6 ticks per frame; 30fps → 1 (no dup).
+      frameDupFactor = Math.max(1, Math.round(30 / fps));
+      tickCounter = 0;
       break;
     }
   }

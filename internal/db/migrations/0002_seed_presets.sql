@@ -76,29 +76,3 @@ b = (hue - 4) * 127 * segC;
 $prog$)
 ON CONFLICT (slug) DO NOTHING;
 
--- Sphere raytracer adapted from blinkenlite input.anarchy: camera ray from
--- eye, four march steps toward center, sphere shading by hit position + time.
-INSERT INTO presets (slug, name, tags, mode, grid_width, code) VALUES
-    ('sphere-raytracer', 'Sphere Raytracer', 'raytracer,sphere,demo', 'repeat', 56,
-$prog$
-eye = [0, 0, 5];
-radius = 1.0;
-dir = [x - 28, y - 9, -28];
-mag = sqrt(dir[0] ** 2 + dir[1] ** 2 + dir[2] ** 2);
-dir = [dir[0] / mag, dir[1] / mag, dir[2] / mag];
-p = eye;
-d = sqrt((0 - p[0]) ** 2 + (0 - p[1]) ** 2 + (0 - p[2]) ** 2) - radius;
-p = [p[0] + dir[0] * d, p[1] + dir[1] * d, p[2] + dir[2] * d];
-d = sqrt((0 - p[0]) ** 2 + (0 - p[1]) ** 2 + (0 - p[2]) ** 2) - radius;
-p = [p[0] + dir[0] * d, p[1] + dir[1] * d, p[2] + dir[2] * d];
-d = sqrt((0 - p[0]) ** 2 + (0 - p[1]) ** 2 + (0 - p[2]) ** 2) - radius;
-p = [p[0] + dir[0] * d, p[1] + dir[1] * d, p[2] + dir[2] * d];
-d = sqrt((0 - p[0]) ** 2 + (0 - p[1]) ** 2 + (0 - p[2]) ** 2) - radius;
-p = [p[0] + dir[0] * d, p[1] + dir[1] * d, p[2] + dir[2] * d];
-hit = (d < 0.05) && (d > -1);
-shade = abs(p[1] + p[2]) * 0.2;
-r = shade * 0.6 * hit * 255;
-g = shade * 0.9 * hit * 255;
-b = shade * 1.0 * hit * 255;
-$prog$)
-ON CONFLICT (slug) DO NOTHING;

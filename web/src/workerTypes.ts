@@ -6,15 +6,14 @@ export type PageToWorkerMessage =
       type: "parse";
       code: string;
     }
-  // Start/stop the frame loop. The page also sends this on window blur/focus
-  // so a backgrounded tab never burns CPU rendering frames nobody sees
-  // (same behavior as the reference App.tsx). `frame_count` is how many
-  // frames have been executed since the last parse — it rides along so
-  // consumers can tell freshness apart when they restart or re-sync.
   | {
       type: "renderControl";
       running: boolean;
       frame_count?: number;
+    }
+  | {
+      type: "setFps";
+      fps: number;
     };
 
 // Outcome of a wasm parse(): error set on parser failure, null on success;

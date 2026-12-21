@@ -46,10 +46,16 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   const [presetName, setPresetName] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<WebError | null>(null);
   const [parseError, setParseError] = useState<WebError | null>(null);
-  const [fps] = useState(0);
+  const [fps] = useState(0); // measured fps display only
 
   // Loop-mode controls (persisted per-slug in localStorage)
   const storageKey = slug ? `webscale:mode:${slug}` : "webscale:mode:_default";
+
+  const [previewFps, setPreviewFps] = useState<number>(() => {
+    const saved = localStorage.getItem(storageKey + ":pfps");
+    const n = Number(saved);
+    return !isNaN(n) && n >= 1 && n <= 60 ? n : 30;
+  });
   const [mode, setMode] = useState<LoopMode>(() => {
     const saved = localStorage.getItem(storageKey);
     return saved && isValidMode(saved) ? (saved as LoopMode) : "repeat";
@@ -78,6 +84,9 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   useEffect(() => {
     localStorage.setItem(storageKey + ":speed", String(speed));
   }, [speed, storageKey]);
+  useEffect(() => {
+    localStorage.setItem(storageKey + ":pfps", String(previewFps));
+  }, [previewFps, storageKey]);
   useEffect(() => {
     localStorage.setItem(storageKey + ":gw", String(gridWidth));
   }, [gridWidth, storageKey]);
@@ -201,6 +210,11 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Send preview FPS to worker whenever it changes.
+  useEffect(() => {
+    sendMessage({ type: "setFps", fps: previewFps });
+  }, [previewFps]);
+
   // Re-parse when user clicks Run or changes mode/speed/grid.
   const reparse = useCallback(() => {
     sendMessage({ type: "parse", code: composedCode() });
@@ -319,19 +333,47 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           </select>
         </label>
 
-        {/* Speed slider */}
+        {/* Speed (pattern movement rate in LED-units/sec) */}
         <label className="control-label">
           Speed
           <input
-            type="range"
+            type="number"
             min={1}
-            max={50}
+            max={100}
             step={1}
             value={speed}
-            onChange={(e) => setSpeed(Number(e.target.value))}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (!isNaN(n) && n >= 1 && n <= 100) setSpeed(n);
+            }}
+            style={{ width: 50 }}
+          />
+        </label>
+
+        {/* Preview refresh rate: slider for quick adjustment + numeric override */}
+        <label className="control-label">
+          Preview FPS
+          <input
+            type="range"
+            min={1}
+            max={60}
+            step={1}
+            value={previewFps}
+            onChange={(e) => setPreviewFps(Number(e.target.value))}
             style={{ width: 80 }}
           />
-          <span className="control-value">{speed}</span>
+          <input
+            type="number"
+            min={1}
+            max={60}
+            step={1}
+            value={previewFps}
+            onChange={(e) => {
+              const n = Number(e.target.value);
+              if (!isNaN(n) && n >= 1 && n <= 60) setPreviewFps(n);
+            }}
+            style={{ width: 50 }}
+          />
         </label>
 
         {/* Grid width input */}
