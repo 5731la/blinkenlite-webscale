@@ -9,7 +9,7 @@ import { navigate } from "../router";
 import { worker } from "../workerRef";
 import { PageToWorkerMessage, WorkerToPageMessage, WebError } from "../workerTypes";
 import { llmGenerate } from "../api";
-import { solveChallenge, isAltchaEnabled, clearAltchaPayload } from "../altcha";
+import { solveChallenge, isAltchaEnabled, clearAltchaPayload, initAltcha } from "../altcha";
 
 type RGB = [number, number, number];
 
@@ -397,6 +397,9 @@ export function Builder() {
     setGeneratedCode(code);
     setAiGenerated(false);
   }, [selectedColor, mode, speedMult, stripLen, shimmyFreq, colorCorrected, redrawCanvas]);
+
+  // Initialize altcha config on mount (fetches /api/config, sets enabled flag).
+  useEffect(() => { initAltcha(); }, []);
 
   // Send init to worker so it loads the wasm module. Must happen before any parse messages.
   useEffect(() => {
