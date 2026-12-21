@@ -12,12 +12,11 @@ import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
 type RGB = [number, number, number];
 
 const DEFAULT_STRIP_LEN = 1032;
-const DEFAULT_COLS = 56;
+
 const MIN_LEDS = 16;
 const MAX_LEDS = 4096;
 
-// Resolution options for display grid (cols per row). Each pixel = one LED.
-const RESOLUTION_OPTIONS = [32, 48, 64, 86, 104, 129, 172, 258];
+
 
 type AnimationMode = "static" | "scroll_left" | "scroll_right" | "shimmer" | "pulse" | "sparkle";
 
@@ -262,7 +261,7 @@ export function Builder() {
   const [selectedColor, setSelectedColor] = useState<RGB>([255, 128, 0]);
   const [mode, setMode] = useState<AnimationMode>("scroll_right");
   const [speedMult, setSpeedMult] = useState(1);
-  const [previewCols, setPreviewCols] = useState(DEFAULT_COLS);
+
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
@@ -273,57 +272,54 @@ export function Builder() {
     const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen);
     setGeneratedCode(code);
     setParseError(null);
-  }, [mode, speedMult, previewCols, stripLen]);
+  }, [mode, speedMult, stripLen]);
 
-  // Canvas context init — horizontal multi-row grid
+  // Canvas context init — single-row 1D strip
   useEffect(() => {
     const c = canvasRef.current;
     if (!c) return;
-    c.width = previewCols;
-    c.height = Math.ceil(stripLen / previewCols);
+    c.width = stripLen;
+    c.height = 24; // Fixed height for visibility; each LED is one column
     ctxRef.current = c.getContext("2d");
     redrawCanvas();
-  }, [previewCols, stripLen]);
+  }, [stripLen]);
 
-  // Redraw painted state as horizontal multi-row grid
+  // Redraw painted state as single horizontal row
   const redrawCanvas = useCallback(() => {
     const ctx = ctxRef.current;
     if (!ctx) return;
-    const rows = Math.ceil(stripLen / previewCols);
-    const img = ctx.createImageData(previewCols, rows);
+    const img = ctx.createImageData(stripLen, 24);
     const leds = paintRef.current.leds;
 
-    for (let y = 0; y < rows; y++) {
-      for (let x = 0; x < previewCols; x++) {
-        const ledIdx = y * previewCols + x;
-        const off = (y * previewCols + x) * 4;
-        if (ledIdx >= stripLen) {
-          img.data[off] = 20;
-          img.data[off + 1] = 20;
-          img.data[off + 2] = 20;
-          img.data[off + 3] = 255;
-        } else {
-          const ledOff = ledIdx * 3;
-          img.data[off] = leds[ledOff];
-          img.data[off + 1] = leds[ledOff + 1];
-          img.data[off + 2] = leds[ledOff + 2];
-          img.data[off + 3] = 255;
-        }
+    for (let x = 0; x < stripLen; x++) {
+      const ledOff = x * 3;
+      const r = leds[ledOff];
+      const g = leds[ledOff + 1];
+      const b = leds[ledOff + 2];
+      
+      // Fill all pixels in this LED's column (vertical stack)
+      for (let y = 0; y < 24; y++) {
+        const off = (y * stripLen + x) * 4;
+        // Add subtle vertical gradient for depth perception
+        const shade = 1 - (y / 48); // Top half slightly brighter
+        img.data[off] = r * shade;
+        img.data[off + 1] = g * shade;
+        img.data[off + 2] = b * shade;
+        img.data[off + 3] = 255;
       }
     }
     ctx.putImageData(img, 0, 0);
-  }, [previewCols, stripLen]);
+  }, [stripLen]);
 
-  // Handle mouse/touch painting
+  // Handle mouse/touch painting — 1D horizontal strip
   const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect) return;
 
-    const scaleX = previewCols / rect.width;
-    const scaleY = Math.ceil(stripLen / previewCols) / rect.height;
-    const px = Math.floor((e.clientX - rect.left) * scaleX);
-    const py = Math.floor((e.clientY - rect.top) * scaleY);
-    const ledIdx = py * previewCols + px;
+    // Canvas is stripLen wide, 24 tall. Map click x-position directly to LED index.
+    // No y-mapping needed — all LEDs are in a single horizontal row.
+    const scaleX = stripLen / rect.width;
+    const ledIdx = Math.floor((e.clientX - rect.left) * scaleX);
 
     if (ledIdx < 0 || ledIdx >= stripLen) return;
 
@@ -377,7 +373,6 @@ export function Builder() {
         body: JSON.stringify({
           code: generatedCode,
           mode: "composed",
-          grid_width: previewCols,
           speed: speedMult,
         }),
       });
@@ -390,7 +385,7 @@ export function Builder() {
     } catch (e) {
       setSendStatus(`network error: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }, [generatedCode, mode, speedMult, previewCols]);
+  }, [generatedCode, mode, speedMult]);
 
   // Clear all LEDs
   const clearAll = useCallback(() => {
@@ -494,17 +489,7 @@ export function Builder() {
             </select>
           </fieldset>
 
-          <fieldset>
-            <legend>Display Resolution</legend>
-            <select value={previewCols} onChange={e => setPreviewCols(Number(e.target.value))}>
-              {RESOLUTION_OPTIONS.map(cols => (
-                <option key={cols} value={cols}>
-                  {cols} × {Math.ceil(stripLen / cols)} grid
-                </option>
-              ))}
-            </select>
-            <p className="hint">Lower = larger clickable LEDs on screen.</p>
-          </fieldset>
+
 
           <fieldset>
             <legend>Speed: {speedMult.toFixed(2)}×</legend>
