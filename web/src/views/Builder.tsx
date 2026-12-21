@@ -200,7 +200,7 @@ export function Builder() {
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
-  const [workerReady, setWorkerReady] = useState(false);
+
   const [isDrawing, setIsDrawing] = useState(false);
 
   // Regenerate code when inputs change
@@ -209,6 +209,8 @@ export function Builder() {
     setGeneratedCode(code);
     setParseError(null);
   }, [mode, fps]);
+
+
 
   // Canvas context init — show strip as horizontal rows
   useEffect(() => {
@@ -270,12 +272,10 @@ export function Builder() {
     
     redrawCanvas();
     
-    // Immediate re-preview feedback
-    if (workerReady) {
-      const code = generateStripCode(paintRef.current.leds, mode, fps);
-      worker.postMessage({ type: "parse", code } as PageToWorkerMessage);
-    }
-  }, [selectedColor, mode, fps, redrawCanvas, workerReady]);
+    // Immediate re-preview feedback (no workerReady gate needed; worker exists immediately)
+    const code = generateStripCode(paintRef.current.leds, mode, fps);
+    worker.postMessage({ type: "parse", code } as PageToWorkerMessage);
+  }, [selectedColor, mode, fps, redrawCanvas]);
 
   // Worker message pump
   useEffect(() => {
@@ -291,7 +291,6 @@ export function Builder() {
           break;
         }
         case "parsed":
-          setWorkerReady(true);
           break;
       }
     };
@@ -300,16 +299,16 @@ export function Builder() {
   }, []);
 
   const renderPreview = useCallback(() => {
-    if (!generatedCode || !workerReady) return;
+    if (!generatedCode) return;
     worker.postMessage({
       type: "parse",
       code: generatedCode,
     } as PageToWorkerMessage);
-  }, [generatedCode, workerReady]);
+  }, [generatedCode]);
 
   useEffect(() => {
-    if (generatedCode && workerReady) renderPreview();
-  }, [generatedCode, workerReady, renderPreview]);
+    if (generatedCode) renderPreview();
+  }, [generatedCode, renderPreview]);
 
   // Send to device
   const onSend = useCallback(async () => {
@@ -340,8 +339,8 @@ export function Builder() {
   const clearAll = useCallback(() => {
     paintRef.current.leds.fill(0);
     redrawCanvas();
-    if (workerReady) renderPreview();
-  }, [redrawCanvas, workerReady, renderPreview]);
+    renderPreview();
+  }, [redrawCanvas, renderPreview]);
 
   // Fill entire strip with current color
   const fillAll = useCallback(() => {
@@ -352,8 +351,8 @@ export function Builder() {
       leds[i + 2] = selectedColor[2];
     }
     redrawCanvas();
-    if (workerReady) renderPreview();
-  }, [selectedColor, redrawCanvas, workerReady, renderPreview]);
+    renderPreview();
+  }, [selectedColor, redrawCanvas, renderPreview]);
 
   return (
     <div className="app">

@@ -32,8 +32,9 @@ func formatSpeed(speed float64) string {
 // mode table keeps operands non-negative. compose_test.go pins these facts.
 //
 // This function is the SINGLE SOURCE OF TRUTH shared with the frontend via the
-// contract test in internal/sender/compose_contract_test.go; keep it pure and
-// deterministic (no randomness, no time-of-day).
+// contract test in internal/sender/compose_test.go (TestComposeOutputShape pins
+// the exact TIME/OFF/SHIM formulas); keep it pure and deterministic (no randomness,
+// no time-of-day).
 func ComposeProgram(patternCode string, mode Mode, gridWidth int, speed float64) string {
 	if gridWidth < MinGridWidth || gridWidth > MaxGridWidth {
 		// Caller validated already; defensive fallback keeps output well-formed.

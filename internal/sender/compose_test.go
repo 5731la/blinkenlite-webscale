@@ -25,6 +25,15 @@ func TestComposeOutputShape(t *testing.T) {
 		if !strings.HasSuffix(strings.TrimRight(out, "\n"), strings.TrimRight(pattern, "\n")) {
 			t.Errorf("mode %s: pattern body not preserved verbatim at end", mode)
 		}
+		if !strings.Contains(out, "TIME = (time * 8) / 27.0;") {
+			t.Errorf("mode %s: missing TIME variable extraction", mode)
+		}
+		if !strings.Contains(out, "OFF  = (TIME % 56);") {
+			t.Errorf("mode %s: missing OFF formula pinning TIME %% W", mode)
+		}
+		if !strings.Contains(out, "SHIM_RAW = (TIME % (56 * 2));") {
+			t.Errorf("mode %s: missing SHIM_RAW formula", mode)
+		}
 		if !strings.Contains(out, "SHIM = abs(SHIM_RAW - 56);") && mode == ModeShimmy {
 			t.Errorf("mode %s: shim triangle wave missing", mode)
 		}

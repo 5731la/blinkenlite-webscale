@@ -78,21 +78,21 @@ async function start() {
 // so executing here needs no second coordinate mapping.
 const DEFAULT_HEIGHT = Math.ceil(STRIP_WIDTH / DEFAULT_GRID_WIDTH);
 
-// Frame state: `timeBase` anchors elapsed-time computation (matches reference
-// worker.ts: Date.now() - time), `frameCount` counts executed frames since
-// the last parse so consumers can tell freshness apart.
-let timeBase = Date.now();
+// Frame state: `frameCount` counts evaluated frames and drives animation time
+// deterministically; `random` is re-seeded per parse for variety.
 let random = Math.random();
 let frameCount = 0;
 let running = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 
 // Base tick rate is always ~30 Hz; when user sets a lower preview FPS we
-// duplicate each logical frame by skipping intermediate ticks (frameDupFactor).
+// duplicate each logical frame by skipping intermediate ticks. The dup factor
+// is fractional (e.g. 25fps -> 1.2 ticks/frame) with an accumulator, so any
+// fps in [1,30] renders at its true rate instead of snapping to 30/N.
 const BASE_TICK_MS = 1000 / 30;
 
-let frameDupFactor = 1; // how many ticks per one real evaluation
-let tickCounter = 0;
+let ticksPerFrame = 1; // 30/fps, fractional allowed
+let tickAccumulator = 0;
 
 // Reused frame buffer (no per-frame allocation). Grows on demand; oversized
 // grids keep their own capacity instead of reallocating every frame.
@@ -114,10 +114,10 @@ function renderFrame(width: number, height: number): { pixels: Uint8Array; frame
   const size = width * height * 4;
   const image = ensureBuffer(size);
   try {
-    // Match CLI time semantics: CLI sets time = 1000 * frame / 27 at ~30 Hz,
-    // giving ~1111 time-units/sec. Preview passes elapsed_ms * 1000/(27*30)
-    // so presets animate at identical rates in browser and on hardware.
-    anarchy.execute(image, width, height, (Date.now() - timeBase) * 1000 / (27 * 30), random);
+    // Match CLI time semantics exactly: time = 1000 * frame / 27. Using the
+    // evaluated-frame count (not wall-clock) keeps preview pacing identical to
+    // the device regardless of timer jitter or tab throttling.
+    anarchy.execute(image, width, height, frameCount * 1000 / 27, random);
   } catch (err) {
     if (err && typeof err === "object" && (err as WebError).error_type) {
       sendMessage({ type: "runtimeError", error: err as WebError });
@@ -146,10 +146,11 @@ function run() {
   if (timer !== null) return;
   timer = setInterval(() => {
     if (!running || !anarchy) return;
-    tickCounter++;
-    // Only evaluate on every Nth tick (frame duplication for low-fps viewing).
-    if (tickCounter < frameDupFactor) return;
-    tickCounter = 0;
+    tickAccumulator++;
+    // Only evaluate once accumulated ticks reach one full frame interval.
+    // Fractional ticksPerFrame handled by carrying the remainder forward.
+    if (tickAccumulator < ticksPerFrame) return;
+    tickAccumulator -= ticksPerFrame;
     const result = renderFrame(gridWidth, gridHeight);
     if (!result) return;
     sendMessage({
@@ -172,9 +173,9 @@ function stopLoop() {
 
 function parse(code: string): ParseResult {
   if (!anarchy) return { parseError: null, parsed: false };
-  timeBase = Date.now();
   random = Math.random();
   frameCount = 0;
+  tickAccumulator = 0;
   try {
     anarchy.parse(code);
   } catch (err) {
@@ -221,10 +222,10 @@ self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
     }
     case "setFps": {
       const fps = Math.max(1, Math.min(60, data.fps));
-      // Frame duplication factor: how many 30Hz ticks per one real evaluation.
-      // e.g. 5fps → 30/5 = 6 ticks per frame; 30fps → 1 (no dup).
-      frameDupFactor = Math.max(1, Math.round(30 / fps));
-      tickCounter = 0;
+      // Fractional ticks-per-frame: 30Hz tick interval / desired fps.
+      // e.g. 25fps -> 1.2, 5fps -> 6; accumulator carries the remainder.
+      ticksPerFrame = Math.max(0.5, 30 / fps);
+      tickAccumulator = 0;
       break;
     }
   }
