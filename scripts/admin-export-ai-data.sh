@@ -4,10 +4,12 @@
 # Config: sources deploy/.env for DATABASE_URL (or set DATABASE_URL env var).
 set -euo pipefail
 
-# Auto-load deploy/.env if it exists (allows bare `./scripts/...` invocation)
+# Auto-load deploy/.env only when DATABASE_URL isn't already set externally.
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$SCRIPT_DIR/../deploy/.env"
-[ -f "$ENV_FILE" ] && set -a && source "$ENV_FILE" && set +a
+if [ -z "${DATABASE_URL:-}" ] && [ -f "$ENV_FILE" ]; then
+    set -a && source "$ENV_FILE" && set +a
+fi
 
 DB_URL="${DATABASE_URL:?DATABASE_URL not set in environment or deploy/.env}"
 OUTDIR="${1:-./ai-export-$(date +%Y%m%d-%H%M%S)}"

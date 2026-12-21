@@ -6,7 +6,10 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="$SCRIPT_DIR/../deploy/.env"
-[ -f "$ENV_FILE" ] && set -a && source "$ENV_FILE" && set +a
+# External env wins; only fall back to .env when unset.
+if [ -z "${DATABASE_URL:-}" ] && [ -f "$ENV_FILE" ]; then
+    set -a && source "$ENV_FILE" && set +a
+fi
 
 DB_URL="${DATABASE_URL:?DATABASE_URL not set in environment or deploy/.env}"
 

@@ -267,7 +267,8 @@ export function Builder() {
   const [paused, setPaused] = useState(false);
 
   const [generatedCode, setGeneratedCode] = useState("");
-  const [lastGenContext, setLastGenContext] = useState<{prompt: string; messages: any[]; rawOutput: string} | null>(null);
+  const [lastGenContext, setLastGenContext] = useState<{prompt: string; messages: {role: string; content: string}[]; rawOutput: string} | null>(null);
+  const [aiGenerated, setAiGenerated] = useState(false); // true when current code is from LLM, not paint
   const [feedbackSent, setFeedbackSent] = useState<"up"|"down"|null>(null);
   const [showComment, setShowComment] = useState(false);
   const [feedbackComment, setFeedbackComment] = useState("");
@@ -277,13 +278,44 @@ export function Builder() {
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
-
-  // Regenerate code when inputs change
+  // Regenerate code when inputs change.
+  // When AI-generated, preserve user edits and only apply structural transforms (speed/correction).
+  // When paint-derived, full regeneration from buffer on any setting change.
   useEffect(() => {
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq, colorCorrected);
-    setGeneratedCode(code);
+    if (aiGenerated) {
+      // AI code: re-apply color correction transform if toggled, but don't regenerate structure
+      setGeneratedCode(prev => {
+        let code = prev;
+        // Strip existing correction block if present, then re-add if checkbox is on
+        const corrStart = code.indexOf("CR_RAW_R");
+        if (corrStart !== -1) {
+          // Find the last line of correction block (b = CR_RAW_B - OV_B;)
+          const lines = code.split("\n");
+          const startIdx = lines.findIndex(l => l.includes("CR_RAW_R"));
+          const endIdx = lines.findIndex(l => l.includes("b = CR_RAW_B - OV_B"));
+          if (startIdx !== -1 && endIdx !== -1) {
+            lines.splice(startIdx, endIdx - startIdx + 1);
+            code = lines.join("\n");
+          }
+        }
+        if (colorCorrected) {
+          const cr = `\nCR_RAW_R = (r * 100) / 100;\nCR_RAW_G = (g * 145) / 100;\nCR_RAW_B = (b * 106) / 100;\nOV_R = (CR_RAW_R > 255) * (CR_RAW_R - 255);\nOV_G = (CR_RAW_G > 255) * (CR_RAW_G - 255);\nOV_B = (CR_RAW_B > 255) * (CR_RAW_B - 255);\nr = CR_RAW_R - OV_R;\ng = CR_RAW_G - OV_G;\nb = CR_RAW_B - OV_B;\n`;
+          // Insert before _ = time; _ = random; if it exists, else append
+          const keepAlive = code.lastIndexOf("_ = time;");
+          if (keepAlive !== -1) {
+            code = code.slice(0, keepAlive) + cr + code.slice(keepAlive);
+          } else {
+            code += cr;
+          }
+        }
+        return code;
+      });
+    } else {
+      const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq, colorCorrected);
+      setGeneratedCode(code);
+    }
     setParseError(null);
-  }, [mode, speedMult, stripLen, shimmyFreq, colorCorrected]);
+  }, [mode, speedMult, stripLen, shimmyFreq, colorCorrected, aiGenerated]);
 
   // Canvas context init — single-row 1D strip
   useEffect(() => {
@@ -340,9 +372,10 @@ export function Builder() {
     paintRef.current.leds[off + 2] = selectedColor[2];
 
     redrawCanvas();
-    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq);
+    const code = generateStripCode(paintRef.current.leds, mode, speedMult, stripLen, shimmyFreq, colorCorrected);
     setGeneratedCode(code);
-  }, [selectedColor, mode, speedMult, stripLen, shimmyFreq, redrawCanvas]);
+    setAiGenerated(false);
+  }, [selectedColor, mode, speedMult, stripLen, shimmyFreq, colorCorrected, redrawCanvas]);
 
   // Send init to worker so it loads the wasm module. Must happen before any parse messages.
   useEffect(() => {
@@ -502,6 +535,7 @@ export function Builder() {
       } else if (result.code) {
         setGeneratedCode(result.code);
         setLastGenContext({ prompt: aiPrompt, messages: result.messages || [], rawOutput: result.code });
+        setAiGenerated(true);
         setFeedbackSent(null);
         setParseError(null);
       }

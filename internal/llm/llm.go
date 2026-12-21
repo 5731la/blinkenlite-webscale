@@ -90,10 +90,10 @@ EXECUTION MODEL (most important):
 - Animation comes only from 'time' changing between frames. time grows monotonically with the stream (~37 units per frame, ~30 frames/second; treat it as an animation clock, divide by 1000 for a slow phase). Never sleep, never block, never loop forever.
 
 RUNTIME VARIABLES (all floats; read AND writable):
-  x       pixel coordinate along the strip. Flat LED index, 0..1031 for the 1032-LED device. In composed 2D patterns it may be pre-mapped to a column; treat it as "position along the strip" and don't assume its range.
-  y       secondary/row coordinate (same caveat as x). Use with x for 2D patterns (e.g. row = y, col = x).
+  x       pixel coordinate along the strip. Flat LED index, 0..1031 for the 1032-LED device. In composed 2D patterns it may be pre-mapped to a column; treat it as "position along the strip" and don't assume its range. The ONLY spatial coordinate you may use.
+  y       NEVER USE 'y'. The physical hardware CLI does NOT register it; any reference causes a parse-time ReferenceError on the device even though the web preview registers it and appears to work. Derive row/depth from x via integer division instead: ROW = (x / W) & 4294967295; COL = x - ROW * W.
   time    milliseconds since stream start. Use time/1000.0 for seconds, time/1000.0*speed for phase. Always include time in animated output.
-  random  one fresh value in 0..1 per evaluation (constant across pixels within one frame). Good for flicker/sparkle keyed off something else: combine with x or time, e.g. fract-ish tricks via sin(x*97.0)*random.
+  random  ONE value in 0..1, seeded once when the stream starts and CONSTANT for the entire animation — it does NOT change between frames or pixels. Treat it as a fixed seed, not noise. For per-pixel variation you MUST derive from x and time (see rnd() helper below). For per-STREAM variation (different pattern each replay) you may mix it in: s = rnd(x * 311.0 + time * 17.0 + random * 7919.0).
   r,g,b   OUTPUT color channels. Assign them EVERY evaluation; whatever is left in them when the program ends becomes the pixel color. A common skeleton: compute intensity t in 0..1, then r=255.0*t; g=255.0*t; b=255.0*t; (or mix channels independently).
 Any other identifier you assign to is auto-registered as a local float; reading a name that was never assigned anywhere is a parse-time ReferenceError, so always define intermediates before use.
 
@@ -104,6 +104,20 @@ FUNCTIONS (all take ONE numeric argument except len; all return f32):
   log(t)                       BASE-2 logarithm (log2), NOT natural log and NOT base-10! Guard t<=0.
   len(t)                       length of a tuple literal
 User-defined functions can also be called.
+
+PRE-BAKED HELPERS (include these verbatim at the top of your program if you need them — they are NOT builtins; they take only parameters so they work inside functions):
+  function flr(v) { f = v % 1.0; return v - f; }                  // integer part (NO floor() builtin!)
+  function mx(a, b) { if (a > b) { return a; } return b; }         // NO max() builtin!
+  function mn(a, b) { if (a < b) { return a; } return b; }         // NO min() builtin!
+  function pw(a, b) { return a ** b; }                              // convenience wrapper for **
+  function sstep(e0, e1, x) { t = mn(mx((x - e0) / (e1 - e0), 0.0), 1.0); return t * t * (3.0 - 2.0 * t); }  // smoothstep
+  function lerp(a, b, t) { return a + (b - a) * t; }               // linear interpolation
+  function wrap(v, lo, hi) { return lo + (v - lo) % (hi - lo); }   // modular wrap into [lo, hi)
+  function rnd(seed) { s = sin(seed * 127.1 + seed * seed * 0.013) * 43758.5453; return s % 1.0; }  // deterministic per-value pseudo-random in (-1,1); pass x or x*N+time*M as seed
+  function rnd01(seed) { v = rnd(seed); if (v < 0.0) { v = -v; } return v; }  // same but in [0,1)
+NEVER call floor(), min(), max(), pow(), round(), ceil(), fract(), or clamp() — THEY DO NOT EXIST. Use the helpers above instead.
+NOTE ON RANDOMNESS: 'random' is a fixed stream seed, not noise. For per-pixel sparkle/twinkle use rnd(x*97.0 + time*13.0) etc. — it varies per pixel AND advances with time so twinkle animates. For stable-but-varied color picks use rnd(x*31.7) with no time term. Keep multipliers under 256 in rnd seeds or precision degrades on this f32 pipeline.
+COLOR CALIBRATION (WS2812B on this hardware): greens render ~15% dimmer and blues ~15% brighter than reds perceive. To make a perceptually balanced warm white use ratios near R:G:B = 255:180:100. Browns/muted earth tones are IMPOSSIBLE — there is not enough green headroom; substitute dark orange or maroon. For any custom color C, apply gamma-ish correction before assigning: rr = C.r * 1.0; gg = C.g * 0.85; bb = C.b * 1.15; then clamp to 0..255. This counteracts the hardware bias and prevents the "too green / too dark" failure mode.
 
 OPERATORS (lowest → highest precedence; all infix are left-associative):
   ||                             logical or (nonzero operands)
@@ -131,7 +145,7 @@ Comments: // runs to end of line.
 TUPLES: fixed-length literals like [a, b, c]; index with t[0]; measure with len(t); elements can be arbitrary expressions. Useful for palettes: p = [255.0, 0.0, 0.0]; c = p[i%len(p)];
 
 CRITICAL SCOPING RULES:
-- Functions CANNOT see top-level variables or other functions' locals. They only see their own parameters plus the builtins (x, y, time, random, r, g, b) and their own params. If a helper needs data, pass it as an argument.
+- CRITICAL SCOPING RULE: Functions CANNOT see ANY outer-scope variables OR the builtins (x, y, time, random, r, g, b). Identifiers inside a function body resolve ONLY against that function's own parameters and other user-defined functions. Referencing any of those names inside a function body is a parse-time ReferenceError that kills the program on the device even though the preview may accept it. A helper MUST receive every input it needs as a parameter; pass x, time, etc. IN as arguments and return the result. NEVER assign to r, g, or b inside a function body — they are output channels reserved for top-level code.
 - No recursion: a function cannot call itself, directly or indirectly. Calls resolve at parse time against previously-declared definitions only.
 - Arity is checked at parse time: call sites must match the parameter count exactly.
 - Assignment auto-registers variables; there is no declaration keyword and no explicit scoping syntax.
@@ -143,7 +157,7 @@ NUMERIC GOTCHAS (f32-only language):
 - Division by zero yields infinity/NaN which then poisons downstream math; guard divisors (% + 0.001, max, or sign flips).
 - Keep multipliers modest (<256) in hash/noise-style math: large products exceed f32 exact-integer range and visibly degrade pseudo-randomness.
 
-COMMON MISTAKES TO AVOID (these cause parse errors):
+COMMON MISTAKES TO AVOID (these cause parse or runtime errors):
 - NEVER use 'var', 'let', or 'const'. Variables are declared implicitly by first assignment: just write 'x = expr;'.
 - NEVER use hex literals (0xFF), scientific notation (1e3), or leading-dot decimals (.5). Only plain decimal numbers: 255.0, 42, 0.5.
 - NEVER use string literals ('hello' or "world"). All values are numeric floats only.
@@ -151,7 +165,14 @@ COMMON MISTAKES TO AVOID (these cause parse errors):
 - NEVER use console.log(), print(), echo(), or any output function. The program has no I/O beyond setting r,g,b.
 - NEVER declare types (int, float, str, bool). Everything is an untyped f32 float.
 - NEVER nest function definitions inside other functions. Functions must be at top level BEFORE the main code block.
+- NEVER call floor(), min(), max(), pow(), round(), ceil(), fract(), clamp() — NONE OF THESE EXIST. Use the PRE-BAKED HELPERS listed above (flr, mx, mn, pw).
+- NEVER use 'y' as a variable or coordinate. The physical hardware is a single linear strip — 'y' is NOT registered at runtime and will cause an immediate ReferenceError. Use only 'x' for position along the strip.
 - Keep expressions flat and simple. If you find yourself writing deeply nested parentheses (>3 levels), refactor into named intermediates or helper functions instead.
+- NEVER produce static/uniform color output unless explicitly asked for "static", "solid", or "constant". Even subtle effects need visible variation driven by time AND x.
+- Animate at a speed where consecutive frames differ visibly at ~30fps. For slow-but-visible breathing, divide time by smaller factors (time*0.1, not time*0.001). For fast effects, multiply up (time*2.0+). When in doubt, err toward faster — users can always add a multiplier slider later.
+- Warm white / ice blue / cool tones are HARD on this hardware because greens run dim and blues dominate. Bias warm-white backgrounds toward R>G>B ratios around 255:180:100 with brightness 80–200. Add per-LED phase variation via sin(x * irrationalMultiplier + time * speed).
+- For ambient/gentle effects, prefer SLOW hue shifts within a narrow band (amber↔orange) over rapid full-spectrum cycling. Ensure sufficient luminance contrast: minimum 30→220 swing for perceptible breathing.
+- Every evaluation must assign r, g, b (directly or via helpers). Missing assignments mean stale/black pixels.
 
 SAFETY & STYLE:
 - Keep programs under 60 lines total. Prefer simple, flat math and a few well-chosen conditionals over deeply nested logic. Maximum 2–3 helper functions; if you need more, your approach is too complex.

@@ -81,15 +81,6 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		if histErr != nil {
 			s.log.Error("failed to record builder history", "err", histErr)
 		}
-		// Store pre-feedback entry so later rating updates have a row to attach to.
-		msgs := make([]any, len(result.Messages))
-		for i, m := range result.Messages {
-			msgs[i] = map[string]string{"role": m.Role, "content": m.Content}
-		}
-		fbErr := db.RecordLLMFeedback(r.Context(), s.store.Pool(), prompt, msgs, result.Code, result.Code, 0, "")
-		if fbErr != nil {
-			s.log.Error("failed to pre-record llm feedback", "err", fbErr)
-		}
 	}
 
 	msgsOut := make([]map[string]string, len(result.Messages))
@@ -262,7 +253,12 @@ func validateAnarchy(code string) error {
 	if depthParen != 0 || depthBrace != 0 || depthBracket != 0 {
 		return fmt.Errorf("unclosed delimiters at end of program: %d '(' , %d '{' , %d '[' still open. Every opening needs a matching close before the program ends.", depthParen, depthBrace, depthBracket)
 	}
-
+	if err := checkMissingFunctions(src); err != nil {
+		return err
+	}
+	if err := checkForbiddenTokens(src); err != nil {
+		return err
+	}
 	if !hasChannelAssignments(src) {
 		return errors.New("program must assign r, g, AND b somewhere. Add lines like: r = 255.0; g = 128.0; b = 0.0; near the end of the program.")
 	}
@@ -270,6 +266,216 @@ func validateAnarchy(code string) error {
 		return errors.New("no recognizable anarchy statements found. Valid forms: 'name = expr;', 'if (cond) { ... }', 'repeat(i until N) { ... }', 'function name(a) { return expr; }'. Assignments always end with semicolons.")
 	}
 	return nil
+}
+
+// forbiddenCalls lists function names that do NOT exist in anarchy but that
+// models frequently emit (from JS/C/Math). We use a blocklist rather than an
+// allowlist because user-defined helpers must be allowed through, and distinguishing
+// keywords (if/repeat) from calls requires a real parser we don't have here.
+var forbiddenAnarchyCalls = map[string]bool{
+	"floor": true, "ceil": true, "round": true, "fract": true,
+	"min": true, "max": true, "clamp": true,
+	"pow": true, "exp": true, "sqrt2": true,
+	"log10": true, "ln": true, "log2": true,
+	"abs2": true, "sign": true, "step": true,
+}
+
+func checkMissingFunctions(src string) error {
+	for i := 0; i < len(src); i++ {
+		if !isAnarchyIdentChar(src[i]) || (i > 0 && isAnarchyIdentChar(src[i-1])) {
+			continue
+		}
+		j := i
+		for j < len(src) && isAnarchyIdentChar(src[j]) {
+			j++
+		}
+		name := src[i:j]
+		if j < len(src) && src[j] == '(' && forbiddenAnarchyCalls[name] {
+			return fmt.Errorf("'%s()' does not exist in anarchy. Use flr() for floor, mx()/mn() for min/max, pw(a,b) or ** for power. See PRE-BAKED HELPERS in your instructions.", name)
+		}
+		i = j - 1 // skip past identifier
+	}
+	return nil
+}
+
+// checkForbiddenTokens catches constructs that pass structural validation but
+// fail at parse time on the hardware CLI or produce silent garbage:
+//   - 'y' as a variable: NOT registered by blinkenlite-cli (only composed
+//     prologue defines it); referencing it outside composition causes
+//     ReferenceError on every pixel. The WASM preview DOES register y, so
+//     code using y previews fine but dies on device — the primary
+//     "looks nice in preview, does not render" divergence.
+//   - Ternary operator '? :': absent from anarchy grammar entirely; produces
+//     PestError parse failure. Models frequently emit JS-style ternaries.
+//   - Self-recursion: no call-stack or cycle guard exists in anarchy_core;
+//     function foo(n){return foo(n);} recurses until native stack overflow
+//     (crash/hang), not a LanguageError. Detect by scanning for calls to
+//     a function name inside its own body.
+func checkForbiddenTokens(src string) error {
+	// --- Ternary operator ---
+	if strings.Contains(src, "?") {
+		return errors.New("anarchy has NO ternary operator (? :). Replace 'cond ? a : b' with an explicit if/else block: if (cond) { v = a; } else { v = b; }")
+	}
+
+	// --- Bare 'y' identifier (not part of any longer name) ---
+	for i := range len(src) {
+		if src[i] != 'y' {
+			continue
+		}
+		if i > 0 && isAnarchyIdentChar(src[i-1]) {
+			continue // part of longer identifier like 'myvar'
+		}
+		j := i + 1
+		for j < len(src) && isAnarchyIdentChar(src[j]) {
+			j++
+		}
+		if j > i+1 {
+			continue // longer identifier starting with y
+		}
+		return fmt.Errorf("'y' is not available on the physical hardware: the device CLI registers only x, time, random, r, g, b. Referencing 'y' causes a parse-time ReferenceError on every frame. Use ROW = (x / W) & 4294967295 and COL = x - ROW * W to derive row/column from the flat index instead.")
+	}
+
+	// --- Self-recursion: detect 'function NAME(' then call to NAME( inside its brace block ---
+	funcStarts := findFunctionDefs(src)
+	for _, fd := range funcStarts {
+		body := extractBraceBlock(src, fd.bodyStart)
+		callIdx := strings.Index(body, fd.name+"(")
+		if callIdx >= 0 {
+			return fmt.Errorf("function '%s' calls itself (directly or indirectly). Anarchy has NO recursion guard: recursive calls corrupt shared state and crash the interpreter with a stack overflow rather than returning an error. Refactor into iterative logic or split into separate non-recursive functions.", fd.name)
+		}
+	}
+
+	// --- Builtin references inside function bodies ---
+	// The interpreter resolves identifiers inside a function body against
+	// scope=functionName only. Builtins (x,y,time,random,r,g,b) are registered
+	// with scope="" and are therefore UNREACHABLE from any function body.
+	// The parser catches this generically but gives no scoping explanation;
+	// we provide a teaching message so the model can self-correct on retry.
+	for _, fd := range funcStarts {
+		body := extractBraceBlock(src, fd.bodyStart)
+		if bad := findBuiltinInBody(body, fd.name); bad != "" {
+			return fmt.Errorf("function '%s' references '%s' in its body, but builtins are NOT accessible inside functions. Identifiers in a function body resolve ONLY against that function's own parameters and other previously-defined functions. Pass all needed values as arguments: call %s(x, time) etc. from top-level code where x/time/random ARE visible.", fd.name, bad, fd.name)
+		}
+	}
+
+	return nil
+}
+
+type funcDef struct {
+	name      string
+	bodyStart int // index of '{' opening the body
+}
+
+func findFunctionDefs(src string) []funcDef {
+	var defs []funcDef
+	searchFrom := 0
+	for {
+		idx := strings.Index(src[searchFrom:], "function ")
+		if idx < 0 {
+			break
+		}
+		absIdx := searchFrom + idx
+		rest := src[absIdx+9:] // skip "function "
+		// Read identifier
+		end := 0
+		for end < len(rest) && (isAnarchyIdentChar(rest[end])) {
+			end++
+		}
+		if end == 0 {
+			searchFrom = absIdx + 9
+			continue
+		}
+		name := rest[:end]
+		afterName := rest[end:]
+		bracePos := strings.Index(afterName, "{")
+		if bracePos < 0 {
+			searchFrom = absIdx + 9
+			continue
+		}
+		defs = append(defs, funcDef{
+			name:      name,
+			bodyStart: absIdx + 9 + end + bracePos,
+		})
+		searchFrom = absIdx + 9 + end + bracePos + 1
+	}
+	return defs
+}
+
+func extractBraceBlock(src string, openIdx int) string {
+	if openIdx >= len(src) || src[openIdx] != '{' {
+		return ""
+	}
+	depth := 0
+	for i := openIdx; i < len(src); i++ {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[openIdx+1 : i]
+			}
+		}
+	}
+	return src[openIdx+1:] // unclosed; return what we have
+}
+
+var builtinNames = []string{"x", "y", "time", "random", "r", "g", "b"}
+
+// findBuiltinInBody scans a function body for bare references to builtins.
+// Returns the first offending name found, or "" if none. Excludes the
+// function's own parameter names (which shadow the builtin by re-registering
+// under scope=functionName).
+func findBuiltinInBody(body string, funcName string) string {
+	// Collect param names: everything between '(' and ')' in the declaration
+	// preceding this body. We don't have the full decl here, so we rely on
+	// the caller having already extracted the body from '{' onward; params
+	// appear BEFORE the opening brace in source but their NAMES are what
+	// matter. For simplicity, we treat any identifier that matches a builtin
+	// AND is not immediately after '=' as suspicious — but actually the cleanest
+	// approach is: scan all identifiers in the body, check against builtins,
+	// and skip if the identifier was assigned TO earlier in the same body
+	// (which would mean it's a local var shadowing the builtin... except
+	// anarchy registers by (name,scope) pair so assignment inside a function
+	// DOES create a new slot under scope=funcName). Wait — that means assigning
+	// 't = time;' inside a function STILL fails at parse time because 'time'
+	// is looked up before assignment happens. So ANY bare reference to a builtin
+	// inside a function body is a ReferenceError regardless of whether it's
+	// later assigned. The only exception is if the builtin name appears as a
+	// PARAMETER name — but parameters are registered with scope=funcName too,
+	// so they'd shadow correctly. However we can't easily distinguish "param
+	// named time" from "reference to builtin time" without parsing the decl.
+	// Pragmatic fix: exclude single-letter r/g/b/x/y when they appear right
+	// after '(' or ',' (likely param position), flag all others.
+	for _, builtin := range builtinNames {
+		searchFrom := 0
+		for {
+			idx := strings.Index(body[searchFrom:], builtin)
+			if idx < 0 {
+				break
+			}
+			absIdx := searchFrom + idx
+			// Check it's a standalone identifier (not part of longer name)
+			if absIdx > 0 && isAnarchyIdentChar(body[absIdx-1]) {
+				searchFrom = absIdx + 1
+				continue
+			}
+			endIdx := absIdx + len(builtin)
+			if endIdx < len(body) && isAnarchyIdentChar(body[endIdx]) {
+				searchFrom = absIdx + 1
+				continue
+			}
+			// Found a standalone builtin reference. Skip if it looks like
+			// a parameter declaration (preceded by '(' or ',' with optional space).
+			pre := strings.TrimRight(body[:absIdx], " \t")
+			if len(pre) > 0 && (pre[len(pre)-1] == '(' || pre[len(pre)-1] == ',') {
+				searchFrom = absIdx + 1
+				continue
+			}
+			return builtin
+		}
+	}
+	return ""
 }
 
 // hasChannelAssignments reports whether the source assigns to r, g AND b.

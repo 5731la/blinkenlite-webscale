@@ -55,15 +55,15 @@ func TestOpenAICompatible_HappyPath(t *testing.T) {
 	defer srv.Close()
 
 	g := NewOpenAICompatible(Options{Endpoint: srv.URL, APIKey: "test-key", Model: "test-model"})
-	code, err := g.Generate(context.Background(), "make it red")
+	result, err := g.Generate(context.Background(), "make it red")
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if strings.Contains(code, "```") {
-		t.Errorf("markdown fences not stripped: %q", code)
+	if strings.Contains(result.Code, "```") {
+		t.Errorf("markdown fences not stripped: %q", result.Code)
 	}
-	if !strings.Contains(code, "r=x;") {
-		t.Errorf("code body lost: %q", code)
+	if !strings.Contains(result.Code, "r=x;") {
+		t.Errorf("code body lost: %q", result.Code)
 	}
 }
 
