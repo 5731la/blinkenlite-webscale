@@ -1,4 +1,4 @@
-.PHONY: all build test lint vet image run-local web clean
+.PHONY: all build test lint vet image run-local web clean compose compose-dev compose-down vendor-refresh
 
 GO      ?= go
 PORT    ?= 8080
@@ -45,3 +45,17 @@ run-local: image
 
 clean:
 	rm -rf bin internal/web/dist
+compose: image
+	podman-compose -f deploy/compose.yml up -d
+	@echo "Site serving on http://localhost:$(PORT)"
+
+compose-dev: image
+	podman-compose -f deploy/compose.yml -f deploy/compose.dev.yml up -d
+	@echo "Dev site serving on http://localhost:$(PORT) (host PG)"
+
+compose-down:
+	podman-compose -f deploy/compose.yml down
+	podman-compose -f deploy/compose.yml -f deploy/compose.dev.yml down
+
+vendor-refresh:
+	bash scripts/refresh-vendor-snapshots.sh

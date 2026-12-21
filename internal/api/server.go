@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/5731la/blinkenlite-webscale/internal/altcha"
 	"github.com/5731la/blinkenlite-webscale/internal/config"
 	"github.com/5731la/blinkenlite-webscale/internal/db"
 	"github.com/5731la/blinkenlite-webscale/internal/sender"
@@ -20,7 +21,8 @@ type Server struct {
 	start  time.Time
 	static fs.FS
 	store  *db.Store
-	mgr    *sender.Manager // nil until wired by main; handlers degrade gracefully
+	mgr    *sender.Manager
+	altcha *altcha.Middleware
 }
 
 // New builds the Server. static should be the embedded frontend FS.
@@ -31,6 +33,9 @@ func New(cfg *config.Config, log *slog.Logger, static fs.FS) *Server {
 // SetStore attaches the preset store after construction (called by main).
 func (s *Server) SetStore(store *db.Store) { s.store = store }
 
+// SetAltcha attaches the ALTCHA middleware after construction (called by main).
+func (s *Server) SetAltcha(mw *altcha.Middleware) { s.altcha = mw }
+
 // Handler returns the root HTTP handler with middleware and routes.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -38,10 +43,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/config", s.handleConfig)
 	s.registerPresetRoutes(mux)
 	s.registerSendRoutes(mux)
+	if s.altcha != nil {
+		mux.HandleFunc("GET /api/altcha/challenge", s.altcha.Handler())
+	}
 
 	// Static frontend (SPA fallback to index.html for unknown paths).
 	mux.Handle("/", spaHandler(s.static))
-	return withMiddleware(s.log, mux)
+
+	var handler http.Handler = withMiddleware(s.log, mux)
+	if s.altcha != nil {
+		handler = s.altcha.Wrap(handler)
+	}
+	return handler
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {

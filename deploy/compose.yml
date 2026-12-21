@@ -1,0 +1,43 @@
+# deploy/compose.yml — production compose for blinkenlite-webscale
+# Usage: podman-compose -f deploy/compose.yml up   (or docker compose)
+
+services:
+  db:
+    image: docker.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_USER: blinken
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-blinken}
+      POSTGRES_DB: blinkenlite
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blinken"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Containerfile
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      DATABASE_URL: postgres://blinken:${POSTGRES_PASSWORD:-blinken}@db:5432/blinkenlite?sslmode=disable
+      DEVICE_ADDR: ${DEVICE_ADDR:-}
+      BLINKENLITE_CLI: /usr/local/bin/blinkenlite-cli
+      ALTCHA_ENABLED: ${ALTCHA_ENABLED:-false}
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_ENDPOINT: ${LLM_ENDPOINT:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - webdata:/data
+    restart: unless-stopped
+
+volumes:
+  dbdata:
+  webdata:

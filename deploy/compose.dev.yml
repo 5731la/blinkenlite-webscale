@@ -1,0 +1,11 @@
+# deploy/compose.dev.yml — development override pointing at host PostgreSQL
+# Usage: podman-compose -f deploy/compose.yml -f deploy/compose.dev.yml up
+
+services:
+  web:
+    environment:
+      DATABASE_URL: postgres://blinken:blinken@host.containers.internal:5432/blinkenlite?sslmode=disable
+      DEVICE_ADDR: ${DEVICE_ADDR:-}
+    # For SELinux hosts, add if needed:
+    # security_opt:
+    #   - label=disable
