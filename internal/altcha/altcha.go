@@ -95,9 +95,10 @@ func (m *Middleware) VerifyPayload(payloadJSON string) error {
 		return fmt.Errorf("altcha: invalid payload JSON: %w", err)
 	}
 	result, err := altcha.VerifySolution(altcha.VerifySolutionOptions{
-		Challenge:              p.Challenge,
-		Solution:               p.Solution,
-		HMACSignatureSecret:    m.opts.HMACSecret,
+		Challenge:               p.Challenge,
+		Solution:                p.Solution,
+		HMACSignatureSecret:     m.opts.HMACSecret,
+		HMACKeySignatureSecret:  m.opts.HMACSecret,
 	})
 	if err != nil {
 		return fmt.Errorf("altcha: verify error: %w", err)
