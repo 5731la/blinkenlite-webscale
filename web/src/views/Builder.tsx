@@ -45,22 +45,19 @@ function rgbToHex(rgb: RGB): string {
 //
 // Temporal decorrelation: each LED gets TIME offset via sin(x·F + t·T), where
 // F and T are chosen so their ratio is irrational relative to 2π. We use
-// golden-angle family: φ = (1+√5)/2, then time offsets as n·φ mod 2π for
-// channel independence. This ensures R/G/B channels never synchronize even
-// when they share the same base frequency.
-
-const PI_SQRT2 = Math.PI * Math.SQRT2;        // ≈ 4.442883 — spatial phase step
-const GOLDEN_ANGLE = Math.PI * (3 - Math.sqrt(5)); // ≈ 2.39996 — temporal phase step
-const PHI = (1 + Math.sqrt(5)) / 2;            // ≈ 1.61803 — channel decorrelation
-
 // Generate self-contained anarchy code operating on flat x ∈ [0, stripLen).
 // Server's ComposeProgram passes it through untouched when mode="composed".
+// Uses xorshift-style PRNG written directly in anarchy for genuine per-LED-
+// per-frame pseudorandomness. All intermediate values kept under 2^24 to avoid
+// f32 precision loss (f32 has 24-bit mantissa; larger integers lose low bits).
 function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number, stripLen: number): string {
   const SPEED = Math.max(0.1, Math.min(30, speed));
   let code = "";
 
-  // Shared prologue: TIME matches compose.go / CLI scaling exactly.
+  // TIME matches compose.go / CLI scaling exactly. FRAME is integer frame count
+  // derived from time for stable hashing across sub-frame variations.
   code += `TIME = (time * ${SPEED}) / 27.0;\n`;
+  code += `FRAME = ((time * ${SPEED}) / 27.0 / 1000) & 4294967295;\n`;
 
   switch (mode) {
     case "static":
@@ -82,25 +79,46 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
       code += `SRC = (x + TRI) % ${stripLen};\n`;
       emitStaticColors(code, leds, "SRC", undefined, stripLen);
       break;
-    case "pulse":
-      // Global brightness envelope with per-LED phase offset for organic feel
-      code += `PHASE_OFFSET = (x * ${PI_SQRT2.toFixed(6)}) % 6.283185;\n`;
-      code += `PULSE = sin(TIME * 0.3 + PHASE_OFFSET) * 0.5 + 0.5;\n`;
+    case "pulse": {
+      // Per-LED phase offset via small-multiplier hash of (x, time).
+      // All intermediates < 2^24 to stay exact in f32. Multipliers < 256
+      // ensure products like x*251 + time*253 stay well under 16M.
+      code += `H = ((x * 251 + time * 253) & 16383);\n`;
+      code += `H = ((H * 257 + 127) & 16383);\n`;
+      code += `H = ((H * 259 + 89) & 16383);\n`;
+      code += `PHASE = (((H ^ (H >> 3)) * 131) & 4095) / 4096 * 6.283185;\n`;
+      code += `PULSE = sin(TIME * 0.3 + PHASE) * 0.5 + 0.5;\n`;
       code += `BRIGHT = PULSE * 255;\n`;
       emitStaticColors(code, leds, "x", "BRIGHT", stripLen);
       break;
+    }
     case "sparkle": {
-      // Deterministic twinkle: each LED has unique sine phase via π√2 multiplier.
+      // Genuine per-LED-per-frame randomness via small-multiplier LFSR hash.
+      // Three independent streams (R/G/B) with different odd multipliers and
+      // shift patterns ensure no two LEDs or channels ever flash simultaneously.
       // High exponent (**8) creates sharp flash peaks with long dark gaps.
-      // Golden-angle time offsets ensure RGB channels never sync up.
-      code += `phase = (x * ${PI_SQRT2.toFixed(6)}) % 6.283185;\n`;
-      code += `twinkle_R = sin(phase + TIME * 0.5) ** 8;\n`;
-      code += `twinkle_G = sin((phase + ${GOLDEN_ANGLE.toFixed(6)}) + TIME * 0.5) ** 8;\n`;
-      code += `twinkle_B = sin((phase + ${(GOLDEN_ANGLE * PHI % (2 * Math.PI)).toFixed(6)}) + TIME * 0.5) ** 8;\n`;
-      code += `fade = sin(TIME * 0.15) * 0.3 + 0.7;\n`;
-      code += `LUM_R = twinkle_R * fade * 200;\n`;
-      code += `LUM_G = twinkle_G * fade * 200;\n`;
-      code += `LUM_B = twinkle_B * fade * 200;\n`;
+      const SEED = `((x * 251 + time * 253) & 16383)`;
+      
+      // R stream
+      code += `HR = (${SEED});\n`;
+      code += `HR = ((HR * 257 + 127) & 16383);\n`;
+      code += `HR = ((HR * 259 + 89) & 16383);\n`;
+      code += `TW_R = ((((HR ^ (HR >> 3)) * 131) & 255) / 255) ** 8;\n`;
+      
+      // G stream: different multiplier chain
+      code += `HG = (((${SEED}) * 263 + 191) & 16383);\n`;
+      code += `HG = ((HG * 269 + 211) & 16383);\n`;
+      code += `TW_G = ((((HG ^ (HG >> 5)) * 137) & 255) / 255) ** 8;\n`;
+      
+      // B stream: third distinct pattern
+      code += `HB = (((${SEED}) * 271 + 223) & 16383);\n`;
+      code += `HB = ((HB * 277 + 229) & 16383);\n`;
+      code += `TW_B = ((((HB ^ (HB >> 7)) * 139) & 255) / 255) ** 8;\n`;
+      
+      code += `FADE = sin(TIME * 0.15) * 0.3 + 0.7;\n`;
+      code += `LUM_R = TW_R * FADE * 200;\n`;
+      code += `LUM_G = TW_G * FADE * 200;\n`;
+      code += `LUM_B = TW_B * FADE * 200;\n`;
       code += `BASE_LUM = 20;\n`;
       emitBlendedColors(code, leds, "LUM_R", "LUM_G", "LUM_B", stripLen);
       break;

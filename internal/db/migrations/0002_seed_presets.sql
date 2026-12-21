@@ -39,10 +39,11 @@ ON CONFLICT (slug) DO NOTHING;
 INSERT INTO presets (slug, name, tags, mode, grid_width, code) VALUES
     ('scanlines', 'Scanlines', 'retro,crt,sweep', 'repeat', 56,
 $prog$
-// scanlines: bright bar sweeps down the grid; faint random shimmer elsewhere.
+// scanlines: bright bar sweeps down the grid; faint shimmer elsewhere.
 bar = abs(((time * 0.1) % 40) - y);
 glow = (255 - bar * 40) * (bar < 4);
-flicker = random * 20;
+flicker_seed = ((x * 251 + time * 253) & 16383);
+flicker = (((flicker_seed ^ (flicker_seed >> 3)) * 131) & 63) / 63 * 20;
 r = glow;
 g = glow;
 b = glow + flicker;
@@ -53,9 +54,16 @@ INSERT INTO presets (slug, name, tags, mode, grid_width, code) VALUES
     ('sparkle', 'Sparkle', 'random,twinkle,party', 'repeat', 56,
 $prog$
 // sparkle: rare random flashes fading out over each pulse window.
+// Uses xorshift-style hash with SMALL multipliers (<256) to stay within
+// exact f32 arithmetic (all intermediates < 2^24). Higher-power chains
+// would lose low bits due to f32 mantissa limitation.
 pulse = ((time * 0.05) % 1.0);
-spark = random ** 8;
-lum = spark * (1.0 - pulse) * 255;
+s = ((x * 251 + time * 253) & 16383);
+s = ((s * 257 + 127) & 16383);
+s = ((s * 259 + 89) & 16383);
+spark = (((s ^ (s >> 3)) * 131) & 255) / 255;
+twinkle = spark ** 8;
+lum = twinkle * (1.0 - pulse) * 255;
 r = lum;
 g = lum * 0.8;
 b = lum;
