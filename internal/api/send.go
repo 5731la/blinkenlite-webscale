@@ -17,18 +17,26 @@ import (
 func (s *Server) SetSender(mgr *sender.Manager) { s.mgr = mgr }
 
 type sendRequest struct {
-	Code        string  `json:"code"`
-	PresetSlug  string  `json:"preset_slug"`
-	Mode        string  `json:"mode"`
-	GridWidth   int     `json:"grid_width"`
-	Speed       float64 `json:"speed"`
-	DeviceAddr  string  `json:"device"`
+	Code       string  `json:"code"`
+	PresetSlug string  `json:"preset_slug"`
+	Mode       string  `json:"mode"`
+	GridWidth  int     `json:"grid_width"`
+	Speed      float64 `json:"speed"`
+	DeviceAddr string  `json:"device"`
 }
 
 type sendResponse struct {
 	ID         string `json:"id"`
 	DeviceAddr string `json:"device_addr"`
 	Status     string `json:"status"`
+}
+
+// sendEvent is one SSE payload; fields are optional per the event kind.
+type sendEvent struct {
+	Event   string `json:"event"` // "frame" | "done" | "error"
+	Frame   int    `json:"frame,omitempty"`
+	Tms     int64  `json:"t_ms,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 func (s *Server) registerSendRoutes(mux *http.ServeMux) {
@@ -49,14 +57,19 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resolve code from preset if provided instead of raw code.
+	// Exactly one of code / preset_slug must be supplied.
 	code := strings.TrimSpace(req.Code)
-	if code == "" && req.PresetSlug != "" {
+	slug := strings.TrimSpace(req.PresetSlug)
+	if code != "" && slug != "" {
+		writeJSON(w, http.StatusBadRequest, apiError("provide exactly one of code or preset_slug"))
+		return
+	}
+	if slug != "" {
 		if s.store == nil {
 			writeJSON(w, http.StatusServiceUnavailable, apiError("database unavailable for preset lookup"))
 			return
 		}
-		p, err := s.store.Get(r.Context(), req.PresetSlug)
+		p, err := s.store.Get(r.Context(), slug)
 		if err != nil {
 			if errors.Is(err, db.ErrPresetNotFound) {
 				writeJSON(w, http.StatusNotFound, apiError("preset not found"))
@@ -141,17 +154,19 @@ func (s *Server) handleStopSend(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// SSE stream endpoint. Emits periodic status until the send completes or client disconnects.
-// Note: actual frame data is NOT relayed here (the CLI writes directly to device TCP);
-// this provides lifecycle visibility only. For real-time pixel telemetry, see phase 6+ extension.
+// handleStreamSend relays the send's lifecycle as SSE: periodic frame heartbeat
+// (with t_ms) until completion, then a terminal done/error event carrying the
+// subprocess exit status and any stderr diagnostics. The CLI writes device
+// frames directly to the device socket, so heartbeats report liveness + elapsed
+// time rather than pixel data.
 func (s *Server) handleStreamSend(w http.ResponseWriter, r *http.Request) {
 	if s.mgr == nil {
 		http.Error(w, "sender unavailable", http.StatusServiceUnavailable)
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	sendInfo := findSend(s.mgr.Active(), id)
-	if sendInfo == nil {
+	sd, ok := s.mgr.Get(id)
+	if !ok {
 		writeJSON(w, http.StatusNotFound, apiError("send not found"))
 		return
 	}
@@ -167,32 +182,35 @@ func (s *Server) handleStreamSend(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 
+	start := time.Now()
+	emit := func(ev sendEvent) {
+		b, _ := json.Marshal(ev)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Event, b)
+		flusher.Flush()
+	}
+
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
-
+	// Capture the line channel once: each select iteration that re-invoked
+	// Lines() would spawn a fresh reader goroutine. Draining keeps the pipes
+	// flowing so the child never blocks on a full buffer.
+	lines := sd.Lines()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
-		case <-ticker.C:
-			current := findSend(s.mgr.Active(), id)
-			if current == nil {
-				fmt.Fprintf(w, "event: done\ndata: {\"id\":%q,\"status\":\"completed\"}\n\n", id)
-				flusher.Flush()
-				return
+		case <-sd.Done():
+			err := sd.Err()
+			if err != nil {
+				emit(sendEvent{Event: "error", Tms: time.Since(start).Milliseconds(), Message: err.Error()})
+			} else {
+				emit(sendEvent{Event: "done", Tms: time.Since(start).Milliseconds(), Message: "stream ended"})
 			}
-			fmt.Fprintf(w, "event: status\ndata: {\"id\":%q,\"active\":true,\"started_at\":%q}\n\n",
-				current.ID, current.StartedAt.Format(time.RFC3339))
-			flusher.Flush()
+			return
+		case <-lines:
+			// Drain subprocess output; only terminal events are surfaced.
+		case <-ticker.C:
+			emit(sendEvent{Event: "frame", Tms: time.Since(start).Milliseconds()})
 		}
 	}
-}
-
-func findSend(list []sender.Info, id string) *sender.Info {
-	for i := range list {
-		if list[i].ID == id {
-			return &list[i]
-		}
-	}
-	return nil
 }
