@@ -72,6 +72,10 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
 
   // Initialize altcha on mount (no-op when disabled server-side).
   useEffect(() => { initAltcha(); }, []);
+  // Tell worker where to find wasm so it can initialize for preview rendering.
+  useEffect(() => {
+    worker.postMessage({ type: "init", wasmUrl: `${window.location.origin}/wasm/anarchy_web.js` });
+  }, []);
   // Persist mode choices
   useEffect(() => {
     localStorage.setItem(storageKey, mode);

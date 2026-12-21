@@ -3,6 +3,10 @@
 
 export type PageToWorkerMessage =
   | {
+      type: "init";
+      wasmUrl: string;
+    }
+  | {
       type: "parse";
       code: string;
     }
