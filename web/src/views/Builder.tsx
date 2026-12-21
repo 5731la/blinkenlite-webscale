@@ -73,6 +73,22 @@ function generateStripCode(leds: Uint8Array, mode: AnimationMode, speed: number,
       }
       emitStaticColors(code, leds, "SRC", undefined, stripLen);
       break;
+    case "scroll_left":
+      code += `OFF = (TIME % ${stripLen});\n`;
+      code += `SRC = (x + OFF) % ${stripLen};\n`;
+      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      break;
+    case "scroll_right":
+      code += `OFF = (TIME % ${stripLen});\n`;
+      code += `SRC = (${stripLen} - x + OFF) % ${stripLen};\n`;
+      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      break;
+    case "shimmer":
+      code += `TRI_RAW = (TIME % (${stripLen} * 2));\n`;
+      code += `TRI = abs(TRI_RAW - ${stripLen});\n`;
+      code += `SRC = (x + TRI) % ${stripLen};\n`;
+      emitStaticColors(code, leds, "SRC", undefined, stripLen);
+      break;
     case "pulse": {
       // Per-LED phase offset via small-multiplier hash of (x, time).
       // All intermediates < 2^24 to stay exact in f32. Multipliers < 256
@@ -500,7 +516,7 @@ export function Builder() {
             </select>
           </fieldset>
 
-          {(mode === "static" || mode === "pulse" || mode === "sparkle") && (
+          {mode === "static" && (
             <fieldset>
               <legend>Wrap Behavior</legend>
               <select value={wrapMode} onChange={e => setWrapMode(e.target.value as "repeat" | "bounce")}>
