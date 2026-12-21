@@ -47,8 +47,9 @@ func TestOpenAICompatible_HappyPath(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(chatResponse{
 			Choices: []struct {
-				Message chatMessage `json:"message"`
-			}{{Message: chatMessage{Role: "assistant", Content: "```anarchy\nr=x;\n```"}}},
+				Message      chatMessage `json:"message"`
+				FinishReason string      `json:"finish_reason"`
+			}{{Message: chatMessage{Role: "assistant", Content: "```anarchy\nr=x;\n```"}, FinishReason: "stop"}},
 		})
 	}))
 	defer srv.Close()

@@ -79,9 +79,21 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 	var attempts []db.LLMFailureAttempt
 	userMsg := prompt
 	var lastErr error
+	truncCount := 0
 	for range maxRetries {
 		code, err := gen.Generate(ctx, userMsg)
 		if err != nil {
+			if errors.Is(err, llm.ErrTruncated) {
+				truncCount++
+				lastErr = err
+				attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: "truncated by token limit"})
+				if truncCount >= 3 {
+					userMsg = fmt.Sprintf("%s\n\n[CRITICAL: your last %d attempts were ALL cut off by the token limit. You MUST write a program under 60 lines. Delete half your helper functions. Use only sin/cos for animation — no fbm, no noise routines, no complex math chains. The program will be rejected if it exceeds 60 lines.] Output ONLY the simplified anarchy program.", prompt, truncCount)
+				} else {
+					userMsg = fmt.Sprintf("%s\n\n[attempt rejected: output was truncated mid-expression. Your program is too long and gets cut off. Simplify drastically: maximum 2-3 helper functions, use simple sin/cos instead of complex math. Target under 60 lines total.]\nPrevious partial output:\n%s\n\nRegenerate a COMPLETE, SHORTER program. Output ONLY the corrected anarchy program.", prompt, truncateForFeedback(code))
+				}
+				continue
+			}
 			lastErr = err
 			attempts = append(attempts, db.LLMFailureAttempt{TransportError: err.Error()})
 			continue
@@ -95,15 +107,30 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 			}
 		} else {
 			lastErr = verr
+			truncCount = 0 // reset on non-truncation failure
 			attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: verr.Error()})
+			userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v]\nPrevious output:\n%s\n\nRegenerate the program fixing the issue. Output ONLY the corrected anarchy program.", prompt, lastErr, code)
+			continue
 		}
-		// Feed the failure back into the next attempt.
-		userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v]\nPrevious output:\n%s\n\nRegenerate the program fixing the issue. Output ONLY the corrected anarchy program.", prompt, lastErr, code)
+		// Size limit hit without truncation or validation error; feed back size info.
+		truncCount = 0
+		attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: lastErr.Error()})
+		userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v. Keep programs shorter and simpler.]\nPrevious output:\n%s\n\nRegenerate. Output ONLY the corrected anarchy program.", prompt, lastErr, truncateForFeedback(code))
 	}
 	if lastErr == nil {
 		lastErr = errors.New("generation produced no valid program")
 	}
 	return "", attempts, fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
+}
+
+// truncateForFeedback caps feedback text sent back to the model to avoid
+// blowing up context when the previous output was very long.
+func truncateForFeedback(s string) string {
+	const max = 800
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "\n... [truncated for brevity]"
 }
 
 // validateAnarchy performs structural checks on generated programs AND detects

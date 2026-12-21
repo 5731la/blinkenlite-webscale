@@ -19,6 +19,9 @@ import (
 // ErrDisabled is returned by the disabled generator.
 var ErrDisabled = errors.New("llm: mode is not configured")
 
+// ErrTruncated indicates the model's output was cut off by max_tokens.
+var ErrTruncated = errors.New("llm: output truncated by token limit (finish_reason=length)")
+
 // Generator produces anarchy code from a natural-language prompt.
 type Generator interface {
 	Generate(ctx context.Context, prompt string) (string, error)
@@ -137,8 +140,8 @@ COMMON MISTAKES TO AVOID (these cause parse errors):
 - Keep expressions flat and simple. If you find yourself writing deeply nested parentheses (>3 levels), refactor into named intermediates or helper functions instead.
 
 SAFETY & STYLE:
-- Keep programs under ~4 KB of source. Prefer simple, flat math and a few well-chosen conditionals over deeply nested logic.
-- Be EXTENSIVE with the language — it is a full little language: use helper functions for repeated math, tuples for palettes, if/else for variants, repeat for building multi-layer effects, time-based animation, and composed coordinates. Do not settle for a single bare expression when a richer program expresses the request better.
+- Keep programs under 60 lines total. Prefer simple, flat math and a few well-chosen conditionals over deeply nested logic. Maximum 2–3 helper functions; if you need more, your approach is too complex.
+- Be EXTENSIVE with the language — it is a full little language: use helper functions for repeated math, tuples for palettes, if/else for variants, repeat for building multi-layer effects, time-based animation, and composed coordinates. Do not settle for a single bare expression when a richer program expresses the request better. But brevity within those bounds matters: avoid noise/fbm routines unless the user explicitly asks for them; prefer sin/cos combinations.
 - Every evaluation must assign r, g, b (directly or via helpers). Missing assignments mean stale/black pixels.
 - Output ONLY the anarchy program text. No markdown fences, no commentary, no explanations before or after.`
 
@@ -156,7 +159,8 @@ type chatRequest struct {
 
 type chatResponse struct {
 	Choices []struct {
-		Message chatMessage `json:"message"`
+		Message      chatMessage `json:"message"`
+		FinishReason string      `json:"finish_reason"`
 	} `json:"choices"`
 	Error *struct {
 		Message string `json:"message"`
@@ -219,6 +223,9 @@ func (g *openAIGen) Generate(ctx context.Context, prompt string) (string, error)
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return "", errors.New("llm: model returned empty program")
+	}
+	if cr.Choices[0].FinishReason == "length" {
+		return code, ErrTruncated
 	}
 	return code, nil
 }
