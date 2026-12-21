@@ -1,14 +1,12 @@
 // Visual Animation Builder: grid-based UI for creating patterns without
-// writing anarchy code. Users paint colors on a W×H grid, choose animation
-// primitives (static, wave, pulse, gradient), and generate valid anarchy
-// program text that feeds into the existing compose/send pipeline.
+// writing anarchy code. Users pick a pattern primitive, adjust speed/color/phase,
+// and see a live preview rendered through the shared WASM worker. Generated
+// anarchy code feeds into the existing compose/send pipeline.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "../router";
 import { worker } from "../workerRef";
-import { PageToWorkerMessage } from "../workerTypes";
-
-// ── Types ──────────────────────────────────────────────────────────────────────
+import { PageToWorkerMessage, WorkerToPageMessage } from "../workerTypes";
 
 type CellColor = [number, number, number]; // R, G, B 0-255
 
@@ -20,7 +18,7 @@ interface BuilderState {
   patternType: PatternType;
   baseColor: CellColor;
   speed: number;
-  phase: number; // 0-100, for manual scrubbing
+  phase: number;
 }
 
 const DEFAULT_W = 56;
@@ -36,11 +34,9 @@ const PRESET_COLORS: { label: string; color: CellColor }[] = [
   { label: "Black", color: [0, 0, 0] },
 ];
 
-// ── Code generation ────────────────────────────────────────────────────────────
-
 function generateAnarchyCode(state: BuilderState): string {
   const { gridWidth: W, patternType, baseColor: [r, g, b], speed, phase } = state;
-  const p = phase / 100; // normalized phase for time offset
+  const p = phase / 100;
 
   switch (patternType) {
     case "solid":
@@ -48,7 +44,6 @@ function generateAnarchyCode(state: BuilderState): string {
 
     case "wave":
       return [
-        `// wave: sin sweep along X with configurable speed`,
         `phase = (time * ${speed.toFixed(2)} + ${p.toFixed(4)} * 6.283);`,
         `t = (sin(x * 0.1 + phase) * 0.5 + 0.5);`,
         `r = ${r} * t;`,
@@ -58,7 +53,6 @@ function generateAnarchyCode(state: BuilderState): string {
 
     case "pulse":
       return [
-        `// pulse: all LEDs breathe together`,
         `phase = (time * ${speed.toFixed(2)}) % 6.283;`,
         `t = sin(phase) * 0.5 + 0.5;`,
         `r = ${r} * t;`,
@@ -68,7 +62,6 @@ function generateAnarchyCode(state: BuilderState): string {
 
     case "gradient":
       return [
-        `// gradient: linear RGB ramp across X`,
         `t = x / ${W}.0;`,
         `r = ${r} * t;`,
         `g = ${g} * (1.0 - t);`,
@@ -77,7 +70,6 @@ function generateAnarchyCode(state: BuilderState): string {
 
     case "rainbow":
       return [
-        `// rainbow: hue wheel cycles over time`,
         `phase = (time * ${speed.toFixed(2)} + x * 0.06);`,
         `bandA = ((phase % 26) < 9) && ((phase % 26) >= 0);`,
         `bandB = ((phase % 26) >= 9) && ((phase % 26) < 17);`,
@@ -91,11 +83,9 @@ function generateAnarchyCode(state: BuilderState): string {
   }
 }
 
-// ── Component ──────────────────────────────────────────────────────────────────
-
 export function Builder() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  // Canvas context for direct pixel painting (future per-cell color editing).
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
 
   const [gridWidth] = useState(DEFAULT_W);
   const [gridHeight] = useState(DEFAULT_H);
@@ -105,6 +95,7 @@ export function Builder() {
   const [phase, setPhase] = useState(0);
   const [generatedCode, setGeneratedCode] = useState("");
   const [sendStatus, setSendStatus] = useState("");
+  const [parseError, setParseError] = useState<string | null>(null);
 
   const state: BuilderState = {
     gridWidth,
@@ -121,32 +112,85 @@ export function Builder() {
     setGeneratedCode(code);
   }, [patternType, baseColor[0], baseColor[1], baseColor[2], speed, phase]);
 
-  // Render preview via worker
+  // Canvas context init
+  useEffect(() => {
+    if (canvasRef.current) {
+      ctxRef.current = canvasRef.current.getContext("2d");
+    }
+  }, []);
+
+  // Worker message pump: listen for draw frames and paint them to canvas
+  useEffect(() => {
+    let rafId: number | null = null;
+    let pendingFrame: { data: ArrayBuffer; width: number; height: number } | null = null;
+
+    const flush = () => {
+      rafId = null;
+      const msg = pendingFrame;
+      pendingFrame = null;
+      if (!msg || !ctxRef.current) return;
+      const imgData = new ImageData(new Uint8ClampedArray(msg.data), msg.width, msg.height);
+      ctxRef.current.putImageData(imgData, 0, 0);
+    };
+
+    const onMessage = (event: MessageEvent<WorkerToPageMessage>) => {
+      const msg = event.data;
+      switch (msg.type) {
+        case "draw":
+          pendingFrame = {
+            data: msg.data,
+            width: msg.width,
+            height: msg.height,
+          };
+          if (rafId === null) rafId = requestAnimationFrame(flush);
+          break;
+        case "parsed":
+          setParseError(null);
+          break;
+        case "parseError":
+          setParseError(msg.error?.message ?? "unknown error");
+          break;
+        case "runtimeError":
+          setParseError(msg.error?.message ?? "runtime error");
+          break;
+      }
+    };
+
+    worker.addEventListener("message", onMessage);
+    return () => {
+      worker.removeEventListener("message", onMessage);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, []);
+
+  // Send current generated code to worker for preview
   const renderPreview = useCallback(() => {
-    const composed = generatedCode; // already has r/g/b assignments
-    const msg: PageToWorkerMessage = { type: "parse", code: composed };
+    const msg: PageToWorkerMessage = { type: "parse", code: generatedCode };
     worker.postMessage(msg);
+    // Also start the render loop (worker auto-starts on parse)
+    const ctrlMsg: PageToWorkerMessage = { type: "renderControl", running: true };
+    worker.postMessage(ctrlMsg);
   }, [generatedCode]);
 
-  // Paint handler: click/drag on canvas sets color at grid position
-  const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = gridWidth / rect.width;
-    const scaleY = gridHeight / rect.height;
-    const px = Math.floor((e.clientX - rect.left) * scaleX);
-    const py = Math.floor((e.clientY - rect.top) * scaleY);
-    if (px < 0 || px >= gridWidth || py < 0 || py >= gridHeight) return;
+  // Auto-preview on mount and when code changes
+  useEffect(() => {
+    if (generatedCode) {
+      renderPreview();
+    }
+  }, [generatedCode]);
 
-    // For now, painting updates the baseColor used in code generation.
-    // A future iteration could store per-cell colors in a 2D array.
-    setBaseColor([
-      Math.round(baseColor[0] * 0.7 + 255 * 0.3),
-      Math.round(baseColor[1] * 0.7 + (e.clientY - rect.top) / rect.height * 255 * 0.3),
-      Math.round(baseColor[2] * 0.7 + (e.clientX - rect.left) / rect.width * 255 * 0.3),
-    ]);
-  }, [gridWidth, gridHeight, baseColor]);
+  // Paint handler: click/drag adjusts base color based on position
+  const handlePaint = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const nx = (e.clientX - rect.left) / rect.width;  // 0-1
+    const ny = (e.clientY - rect.top) / rect.height;  // 0-1
+
+    // Map position to a color shift: X controls red/green balance, Y controls blue
+    const r = Math.round(nx * 255);
+    const g = Math.round((1 - nx) * 180);
+    const b = Math.round(ny * 255);
+    setBaseColor([r, g, b]);
+  }, []);
 
   // Send to device
   const onSend = useCallback(async () => {
@@ -178,11 +222,12 @@ export function Builder() {
     <div className="app">
       <div className="toolbar">
         <button onClick={() => navigate("/")}>← Gallery</button>
-        <button onClick={renderPreview}>Preview</button>
+        <button onClick={renderPreview}>Re-Preview</button>
         <button onClick={onSend} disabled={!!sendStatus}>
           Send to Device
         </button>
         {sendStatus && <span className="status-pill">{sendStatus}</span>}
+        {parseError && <span className="status-pill" style={{ color: "#f66" }}>⚠ {parseError}</span>}
         <span className="spacer" />
 
         <label className="control-label">
@@ -240,6 +285,13 @@ export function Builder() {
           ))}
         </div>
       </div>
+
+      {parseError && (
+        <div className="errorBanner">
+          <span>Parse error: </span>
+          <span>{parseError}</span>
+        </div>
+      )}
 
       <div className="editorBlock">
         <div className="editorPane" style={{ flexDirection: "column", gap: 8 }}>

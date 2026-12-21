@@ -45,12 +45,16 @@ export function Gallery() {
           phase lands. Open the editor to try a pattern anyway.
         </p>
         <button onClick={() => navigate("/edit")}>Open Editor</button>
+        <button onClick={() => navigate("/builder")} style={{ marginLeft: 8 }}>Visual Builder</button>
       </div>
     );
   }
 
   return (
     <div className="gallery-grid">
+      <div style={{ gridColumn: "1 / -1", marginBottom: 8 }}>
+        <button onClick={() => navigate("/builder")}>+ Visual Builder</button>
+      </div>
       {state.presets.map((preset) => (
         <button
           key={preset.slug}
