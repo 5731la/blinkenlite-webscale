@@ -37,9 +37,9 @@ COPY --from=fe /build/dist /app/web/dist
 RUN mkdir -p internal/web/dist && cp -r /app/web/dist/* internal/web/dist/
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/webscale ./cmd/server
 
-# Stage 5: minimal runtime
-FROM docker.io/alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+# Stage 5: minimal runtime (debian-slim for glibc compat with rust-compiled CLI)
+FROM docker.io/debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata wget && rm -rf /var/lib/apt/lists/*
 COPY --from=gobuild /bin/webscale /bin/webscale
 COPY --from=cli /usr/local/bin/blinkenlite-cli /usr/local/bin/blinkenlite-cli
 ENV PORT=8080 DATA_DIR=/data
