@@ -158,6 +158,14 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 			attempts = append(attempts, db.LLMFailureAttempt{TransportError: err.Error()})
 			continue
 		}
+		// Detect the model's own security-boundary refusal and short-circuit
+		// instead of burning retries on invalid anarchy. The prompt instructs
+		// exact wording; check for a distinctive substring rather than exact match
+		// so minor paraphrasing still triggers.
+		if isRefusalResponse(result.Code) {
+			result.Code = "I can only generate anarchy programs for LED strips. Please describe what you want your lights to do."
+			return result, attempts, nil
+		}
 		if verr := validateAnarchy(result.Code); verr == nil {
 			if len(result.Code) > llmMaxCodeBytes {
 				lastErr = fmt.Errorf("generated code exceeds %d bytes", llmMaxCodeBytes)
@@ -198,6 +206,16 @@ func truncateForFeedback(s string) string {
 		return s
 	}
 	return s[:max] + "\n... [truncated for brevity]"
+}
+
+// isRefusalResponse detects the model's security-boundary refusal output.
+// Checks for distinctive substrings rather than exact match so minor
+// paraphrasing still triggers short-circuit.
+func isRefusalResponse(code string) bool {
+	lower := strings.ToLower(code)
+	return strings.Contains(lower, "can only generate anarchy") ||
+		strings.Contains(lower, "only generate anarchy programs") ||
+		strings.Contains(lower, "please describe what you want your lights")
 }
 
 // runtimeTest executes the program through composer-harness for 100 frames
