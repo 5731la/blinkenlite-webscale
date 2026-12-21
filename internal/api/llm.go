@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/5731la/blinkenlite-webscale/internal/db"
 	"github.com/5731la/blinkenlite-webscale/internal/llm"
 )
 
@@ -35,6 +36,7 @@ type llmGenerateRequest struct {
 
 func (s *Server) registerLLMRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/llm/generate", s.handleLLMGenerate)
+	mux.HandleFunc("GET /api/llm/failures", s.handleLLMFailures)
 }
 
 func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
@@ -53,9 +55,15 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	code, err := generateWithRetry(r.Context(), s.gen, prompt, llmMaxRetries)
+	code, attempts, err := generateWithRetry(r.Context(), s.gen, prompt, llmMaxRetries)
 	if err != nil {
-		s.log.Error("llm generation failed", "err", err)
+		s.log.Error("llm generation failed", "err", err, "attempts", len(attempts))
+		if s.store != nil {
+			storeErr := db.StoreLLMFailure(r.Context(), s.store.Pool(), prompt, attempts, err.Error())
+			if storeErr != nil {
+				s.log.Error("failed to store llm failure", "err", storeErr)
+			}
+		}
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
 		return
 	}
@@ -65,26 +73,29 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 // generateWithRetry calls gen.Generate repeatedly until it returns code that
 // passes structural validation, retrying up to maxRetries times. On each
 // failed attempt the reason is re-sent to the model alongside the previous
-// output so it can self-correct. The last transport/validation error is
-// returned if every attempt fails.
-func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, maxRetries int) (string, error) {
+// output so it can self-correct. Returns the generated code on success, or
+// an error + all collected attempt details for failure storage.
+func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, maxRetries int) (string, []db.LLMFailureAttempt, error) {
+	var attempts []db.LLMFailureAttempt
 	userMsg := prompt
 	var lastErr error
 	for range maxRetries {
 		code, err := gen.Generate(ctx, userMsg)
 		if err != nil {
 			lastErr = err
-			// Transport failure: no code to feed back, but retry anyway.
+			attempts = append(attempts, db.LLMFailureAttempt{TransportError: err.Error()})
 			continue
 		}
 		if verr := validateAnarchy(code); verr == nil {
 			if len(code) > llmMaxCodeBytes {
 				lastErr = fmt.Errorf("generated code exceeds %d bytes", llmMaxCodeBytes)
+				attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: lastErr.Error()})
 			} else {
-				return code, nil
+				return code, attempts, nil
 			}
 		} else {
 			lastErr = verr
+			attempts = append(attempts, db.LLMFailureAttempt{Output: code, ValidationError: verr.Error()})
 		}
 		// Feed the failure back into the next attempt.
 		userMsg = fmt.Sprintf("%s\n\n[attempt rejected: %v]\nPrevious output:\n%s\n\nRegenerate the program fixing the issue. Output ONLY the corrected anarchy program.", prompt, lastErr, code)
@@ -92,7 +103,7 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 	if lastErr == nil {
 		lastErr = errors.New("generation produced no valid program")
 	}
-	return "", fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
+	return "", attempts, fmt.Errorf("llm: %w after %d attempts", lastErr, maxRetries)
 }
 
 // validateAnarchy performs a lightweight structural check on generated
@@ -216,4 +227,23 @@ func isAnarchyIdent(s string) bool {
 		}
 	}
 	return true
+}
+
+// handleLLMFailures returns recent failed LLM generations for admin review.
+func (s *Server) handleLLMFailures(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "database not available"})
+		return
+	}
+	limit := 50
+	failures, err := db.ListRecentLLMFailures(r.Context(), s.store.Pool(), limit)
+	if err != nil {
+		s.log.Error("list llm failures", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "failed to list failures"})
+		return
+	}
+	if failures == nil {
+		failures = []db.LLMPresetRow{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"failures": failures})
 }

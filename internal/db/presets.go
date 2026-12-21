@@ -91,6 +91,8 @@ type Store struct {
 func NewStore(pool *pgxpool.Pool) *Store {
 	return &Store{pool: pool}
 }
+// Pool exposes the underlying pgx pool for direct queries outside Store methods.
+func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 
 // NewPresetInput describes a user-supplied preset for Create/Update.
 type NewPresetInput struct {
