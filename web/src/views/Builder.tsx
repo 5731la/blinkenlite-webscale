@@ -801,6 +801,9 @@ export function Builder() {
         </div>
 
         {/* Generated code — editable so user can tweak before sending */}
+        <div className="compose-meta" style={{ padding: "0.5rem", background: "var(--surface)", borderRadius: "4px", fontSize: "0.75em", color: "var(--muted)" }}>
+          <strong>Active Compose Settings:</strong> mode={mode} | width={stripLen} | speed×{speedMult}{colorCorrected ? " | color-corrected" : ""}
+        </div>
         <details className="code-pane" open>
           <summary>Generated Anarchy Code (editable)</summary>
           <textarea
