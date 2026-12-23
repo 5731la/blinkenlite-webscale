@@ -44,5 +44,11 @@ export async function llmGenerate(prompt: string, altchaPayload?: string | null)
     headers,
     body: JSON.stringify({ prompt }),
   });
-  return (await res.json()) as { code?: string; messages?: any[]; error?: string };
+  const data = await res.json();
+  // Normalize error: Go altcha middleware returns {"error":{"message":"..."}} (nested),
+  // while other handlers return {"error":"..."} (flat). Extract string either way.
+  if (data.error && typeof data.error === "object" && typeof data.error.message === "string") {
+    data.error = data.error.message;
+  }
+  return data as { code?: string; messages?: any[]; error?: string };
 }
