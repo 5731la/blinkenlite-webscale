@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -421,7 +422,7 @@ func (m *Manager) Start(req Request) (*Send, error) {
 
 			// Device unreachable or CLI error: log it and retry after delay.
 			if err != nil {
-				fmt.Fprintf(stdoutW, "[retry] device unavailable (%v); retrying in 5s...\n", err)
+				slog.Info("sender: device unavailable, retrying in 5s", "id", s.ID, "addr", addr, "err", err)
 				time.Sleep(5 * time.Second)
 
 				// Re-check if we were stopped while sleeping (new Start() replaced us).
@@ -461,7 +462,7 @@ func (m *Manager) Start(req Request) (*Send, error) {
 				// Update closure captures so next Wait iteration uses new pipes.
 				stdoutW = stdoutW2
 				if err := cmd.Start(); err != nil {
-					fmt.Fprintf(stdoutW2, "[retry] failed to restart CLI (%v); retrying in 5s...\n", err)
+					slog.Error("sender: failed to restart CLI", "id", s.ID, "err", err)
 					time.Sleep(5 * time.Second)
 					continue
 				}
