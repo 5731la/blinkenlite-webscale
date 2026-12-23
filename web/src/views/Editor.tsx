@@ -140,17 +140,10 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       .then((preset: Preset) => {
         if (cancelled) return;
         setPresetName(preset.name);
-        // Fetch composed output so users see exactly what device receives
-        fetch("/api/compose-preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: preset.code, mode: preset.mode || "repeat", grid_width: 56, speed: 2 }),
-        })
-          .then(r => r.ok ? r.json() : null)
-          .then(d => {
-            if (!cancelled) setCode(d?.composed_code ?? preset.code);
-          })
-          .catch(() => { if (!cancelled) setCode(preset.code); });
+        // Set raw code immediately; the reactive compose-preview effect below
+        // will re-compose with current mode/gridWidth/speed once they're loaded
+        // from localStorage. This avoids hardcoding default params that may not match user settings.
+        setCode(preset.code);
         // Load persisted mode/grid for this preset
         const pk = `webscale:mode:${slug}`;
         const sm = localStorage.getItem(pk);
@@ -159,6 +152,11 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         if (sg) {
           const n = Number(sg);
           if (!isNaN(n) && n >= 1 && n <= 1024) setGridWidth(n);
+        }
+        const sp = localStorage.getItem(pk + ":speed");
+        if (sp) {
+          const f = Number(sp);
+          if (!isNaN(f) && f > 0 && f <= 30) setSpeed(f);
         }
       })
       .catch((err: unknown) => {
