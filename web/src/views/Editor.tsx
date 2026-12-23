@@ -36,6 +36,39 @@ const MODE_OPTIONS: { value: LoopMode; label: string }[] = [
 // while editing ("preview shows x/y space; real strip is 1032 px in a line").
 // An alternate line view could reuse this ImageData without re-execution.
 
+/**
+ * Strips the ComposeProgram prologue from composed output, returning just the
+ * user pattern body. Matches the exact format emitted by internal/sender/compose.go:
+ *   // Composed by blinkenlite-webscale
+ *   // mode: ... | width: ... | speed: ...
+ *   ROW  = ...;
+ *   COL  = ...;
+ *   TIME = ...;
+ *   OFF  = ...;
+ *   SHIM_RAW = ...;
+ *   SHIM = ...;
+ *   x = ...;
+ *   y = ...;
+ * <user pattern body>
+ */
+function stripComposePrologue(composed: string): string {
+  const lines = composed.split("\n");
+  let idx = 0;
+  // Skip leading comments
+  while (idx < lines.length && lines[idx].trim().startsWith("//")) idx++;
+  // Skip known transform assignments (each ends with ;)
+  const transformPrefixes = ["ROW", "COL", "TIME", "OFF", "SHIM_RAW", "SHIM", "x =", "y ="];
+  while (idx < lines.length) {
+    const trimmed = lines[idx].trim();
+    if (transformPrefixes.some(p => trimmed.startsWith(p))) {
+      idx++;
+    } else {
+      break;
+    }
+  }
+  return lines.slice(idx).join("\n");
+}
+
 export function Editor({ slug, initialCode }: { slug: string | null; initialCode: string | null }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasContextRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -107,7 +140,17 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       .then((preset: Preset) => {
         if (cancelled) return;
         setPresetName(preset.name);
-        setCode(preset.code);
+        // Fetch composed output so users see exactly what device receives
+        fetch("/api/compose-preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: preset.code, mode: preset.mode || "repeat", grid_width: 56, speed: 2 }),
+        })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => {
+            if (!cancelled) setCode(d?.composed_code ?? preset.code);
+          })
+          .catch(() => { if (!cancelled) setCode(preset.code); });
         // Load persisted mode/grid for this preset
         const pk = `webscale:mode:${slug}`;
         const sm = localStorage.getItem(pk);
@@ -145,27 +188,30 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     };
   }, []);
 
-  const [composePreviewCode, setComposePreviewCode] = useState<string | null>(null);
-
-  // Matches Builder.tsx pattern: raw code in Monaco stays editable, composed
-  // output shown separately via /api/compose-preview with current mode/speed/gridWidth.
+  // Fetch composed output and use it as the primary editable code in Monaco.
+  // When mode/speed/gridWidth changes, re-compose from current code (stripping
+  // any existing prologue first) so users see exactly what device receives while
+  // retaining full control over parameters. On send, strip prologue back to raw
+  // and let server re-compose with selected settings.
   useEffect(() => {
     if (!code) return;
     let cancelled = false;
+    // Strip any existing compose prologue to get raw pattern body
+    const rawCode = stripComposePrologue(code);
     fetch("/api/compose-preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, mode, grid_width: gridWidth, speed }),
+      body: JSON.stringify({ code: rawCode, mode, grid_width: gridWidth, speed }),
     })
       .then(r => r.ok ? r.json() : null)
       .then(d => {
         if (!cancelled && d?.composed_code) {
-          setComposePreviewCode(d.composed_code);
+          setCode(d.composed_code);
         }
       })
-      .catch(() => { if (!cancelled) setComposePreviewCode(null); });
+      .catch(() => { /* keep current code on failure */ });
     return () => { cancelled = true; };
-  }, [code, mode, gridWidth, speed]);
+  }, [mode, gridWidth, speed]);
 
 
 
@@ -276,7 +322,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          code: code,
+          code: stripComposePrologue(code),
           mode: mode,
           grid_width: gridWidth,
           speed: speed,
@@ -448,14 +494,6 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           </div>
         </div>
       </div>
-
-      {/* Composed output — exactly what device receives (server-side ComposeProgram) */}
-      <details className="code-pane" open>
-        <summary>Device Output Preview ({mode} · width {gridWidth} · speed ×{speed})</summary>
-        <pre style={{ maxHeight: "12em", overflow: "auto", background: "var(--surface)", padding: "0.5rem", fontSize: "0.75em", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
-          {composePreviewCode || "—"}
-        </pre>
-      </details>
     </div>
   );
 }
