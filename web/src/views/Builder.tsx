@@ -465,6 +465,10 @@ export function Builder() {
         }
         case "parsed": {
           setParseError(null);
+          // Worker resets its internal frameCount to 0 on every parse, so the
+          // stale-frame guard must reset too — otherwise fresh frames arrive
+          // with counts below the old high-water mark and get silently dropped.
+          lastDrawnFrameRef.current = 0;
           // The worker keeps the OLD program's frame loop alive across a parse
           // (it only auto-starts a loop when none is running), so without this
           // the previous animation keeps painting over the fresh one. Stop it,
