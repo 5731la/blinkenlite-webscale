@@ -278,7 +278,7 @@ func injectMissingHelpers(code string) string {
 	// Resolve transitive deps, avoiding duplicates.
 	injected := make(map[string]bool)
 	for _, name := range needed {
-		addHelperWithDeps(name, &needed, injected)
+		addHelperWithDeps(name, &needed, injected, code)
 	}
 
 	// Build definition block.
@@ -293,15 +293,16 @@ func injectMissingHelpers(code string) string {
 }
 
 // addHelperWithDeps recursively adds a helper and its transitive deps to the
-// needed list and injected set, avoiding cycles and duplicates.
-func addHelperWithDeps(name string, needed *[]string, injected map[string]bool) {
-	if injected[name] {
+// injected set, skipping any that are already defined in the original source
+// code or already queued for injection. Avoids cycles and duplicate definitions.
+func addHelperWithDeps(name string, needed *[]string, injected map[string]bool, originalCode string) {
+	if injected[name] || hasFunctionDef(originalCode, name) {
 		return
 	}
 	injected[name] = true
 	*needed = append(*needed, name)
 	for _, dep := range helperDeps[name] {
-		addHelperWithDeps(dep, needed, injected)
+		addHelperWithDeps(dep, needed, injected, originalCode)
 	}
 }
 

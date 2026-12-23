@@ -474,3 +474,19 @@ func TestInjectMissingHelpers_ResolvesTransitiveDeps(t *testing.T) {
 		t.Errorf("transitive dep rnd not injected for rnd01:\n%s", got)
 	}
 }
+
+func TestInjectMissingHelpers_SkipsPartialTransitiveDepAlreadyDefined(t *testing.T) {
+	// Code defines mx but NOT mn, and calls sstep (which needs both).
+	// Injection should add sstep + mn, but NOT mx.
+	code := "function mx(a,b){return a;}\nr = sstep(0.0, 1.0, x); g = 0.0; b = 0.0;"
+	got := injectMissingHelpers(code)
+	if strings.Count(got, "function mx(") != 1 {
+		t.Errorf("mx should appear exactly once (original), got %d:\n%s", strings.Count(got, "function mx("), got)
+	}
+	if !strings.Contains(got, "function mn(") {
+		t.Error("mn should be injected as transitive dep of sstep")
+	}
+	if !strings.Contains(got, "function sstep(") {
+		t.Error("sstep should be injected")
+	}
+}
