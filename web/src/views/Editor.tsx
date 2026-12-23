@@ -144,6 +144,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         // will re-compose with current mode/gridWidth/speed once they're loaded
         // from localStorage. This avoids hardcoding default params that may not match user settings.
         setCode(preset.code);
+        setComposeTrigger(t => t + 1);
         // Load persisted mode/grid for this preset
         const pk = `webscale:mode:${slug}`;
         const sm = localStorage.getItem(pk);
@@ -191,10 +192,10 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   // any existing prologue first) so users see exactly what device receives while
   // retaining full control over parameters. On send, strip prologue back to raw
   // and let server re-compose with selected settings.
+  const [composeTrigger, setComposeTrigger] = useState(0);
   useEffect(() => {
     if (!code) return;
     let cancelled = false;
-    // Strip any existing compose prologue to get raw pattern body
     const rawCode = stripComposePrologue(code);
     fetch("/api/compose-preview", {
       method: "POST",
@@ -209,7 +210,8 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       })
       .catch(() => { /* keep current code on failure */ });
     return () => { cancelled = true; };
-  }, [mode, gridWidth, speed]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composeTrigger, mode, gridWidth, speed]);
 
 
 
