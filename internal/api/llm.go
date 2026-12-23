@@ -6,6 +6,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,7 +76,7 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 				s.log.Error("failed to store llm failure", "err", storeErr)
 			}
 		}
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "I wasn't able to generate valid LED animation code for this request. Please try again or rephrase your description."})
 		return
 	}
 
@@ -242,7 +243,17 @@ func isRefusalResponse(code string) bool {
 // (uncapped framerate) to catch runtime errors that structural validation misses.
 // Returns nil on success, or a descriptive error including line:col if the
 // program fails at parse time or runtime.
+//
+// NOTE: anarchy_core prints AST debug dumps to stdout on every successful parse
+// (lib.rs:239). We capture stderr separately and discard stdout entirely.
+// Additionally, we strip bare '_ = time;' / '_ = random;' keepalive lines before
+// testing because they trigger a genuine ::random ReferenceError in anarchy_core's
+// assignment parser (assignment LHS auto-registers via register(), but expression
+// RHS lookups fail for builtins under scope ""). These serve no purpose in composed
+// output since the compose prologue already provides them.
 func runtimeTest(ctx context.Context, code string) error {
+	code = stripKeepaliveLines(code)
+
 	tmpFile, err := os.CreateTemp("", "anarchy-rt-*.anarchy")
 	if err != nil {
 		return fmt.Errorf("runtime test: create temp file: %w", err)
@@ -256,20 +267,38 @@ func runtimeTest(ctx context.Context, code string) error {
 
 	harnessPath := "/usr/local/bin/composer-harness"
 	if _, err := os.Stat(harnessPath); err != nil {
-		// Harness not available (dev environment); skip runtime test gracefully.
 		return nil
 	}
 
+	var stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, harnessPath, "--program", tmpFile.Name(), "--frames", "100", "--width", "56")
-	out, err := cmd.CombinedOutput()
+	cmd.Stderr = &stderr
+	cmd.Stdout = nil // discard stdout — contains AST debug dumps from anarchy_core
+	err = cmd.Run()
 	if err != nil {
-		msg := strings.TrimSpace(string(out))
-		if msg == "" {
-			msg = err.Error()
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return fmt.Errorf("%s", msg)
 		}
-		return fmt.Errorf("%s", msg)
+		return fmt.Errorf("%s", err.Error())
 	}
 	return nil
+}
+
+// stripKeepaliveLines removes bare '_ = time;' and '_ = random;' lines that
+// models emit as safety keepalives. These cause false ::random ReferenceErrors
+// in anarchy_core's assignment parser and serve no purpose in composed output.
+func stripKeepaliveLines(code string) string {
+	lines := strings.Split(code, "\n")
+	result := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "_ = time;" || trimmed == "_ = random;" {
+			continue
+		}
+		result = append(result, line)
+	}
+	return strings.Join(result, "\n")
 }
 
 // validateAnarchy performs structural checks on generated programs AND detects

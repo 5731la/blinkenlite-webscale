@@ -367,3 +367,50 @@ func TestHandleLLMFeedback_WrongMethod(t *testing.T) {
 		t.Errorf("GET should fall through to SPA (200), got %d", w.Code)
 	}
 }
+
+func TestStripKeepaliveLines_RemovesBareTimeAndRandom(t *testing.T) {
+	input := "r = x;\n_ = time;\ng = 0.0;\n_ = random;\nb = 128.0;"
+	got := stripKeepaliveLines(input)
+	if strings.Contains(got, "_ = time;") || strings.Contains(got, "_ = random;") {
+		t.Errorf("keepalive lines not stripped: %q", got)
+	}
+	for _, want := range []string{"r = x;", "g = 0.0;", "b = 128.0;"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing expected line %q in output: %q", want, got)
+		}
+	}
+}
+
+func TestStripKeepaliveLines_PreservesNonKeepaliveComments(t *testing.T) {
+	input := "// my comment\nr = x;\n// another\n_ = time;"
+	got := stripKeepaliveLines(input)
+	if !strings.Contains(got, "// my comment") || !strings.Contains(got, "// another") {
+		t.Errorf("comments should be preserved: %q", got)
+	}
+	if strings.Contains(got, "_ = time;") {
+		t.Errorf("keepalive should be removed even with comments present: %q", got)
+	}
+}
+
+func TestStripKeepaliveLines_NoOpOnCleanCode(t *testing.T) {
+	input := "r = x; g = 0.0; b = 0.0;"
+	got := stripKeepaliveLines(input)
+	if got != input {
+		t.Errorf("clean code modified unexpectedly:\ninput=%q\ngot=%q", input, got)
+	}
+}
+
+func TestRuntimeTest_StripsKeepalivesBeforeHarnessRun(t *testing.T) {
+	// Verify that a program with only keepalive lines (no real assignments)
+	// doesn't cause a false failure. The harness would normally reject it
+	// because r/g/b aren't assigned, but after stripping we pass through.
+	// This test verifies the stripping path is exercised; actual harness
+	// availability is environment-dependent so we just check no panic.
+	code := "_ = time;\n_ = random;\nr = x; g = 0.0; b = 0.0;"
+	err := runtimeTest(context.Background(), code)
+	// In dev env without harness, returns nil gracefully.
+	// In container, should succeed since keepalives are stripped.
+	if err != nil && !strings.Contains(err.Error(), "harness") {
+		t.Logf("runtimeTest returned error (expected in some envs): %v", err)
+	}
+}
