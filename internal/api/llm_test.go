@@ -414,3 +414,20 @@ func TestRuntimeTest_StripsKeepalivesBeforeHarnessRun(t *testing.T) {
 		t.Logf("runtimeTest returned error (expected in some envs): %v", err)
 	}
 }
+
+func TestCheckForbiddenTokens_RejectsCompoundAssignment(t *testing.T) {
+	for _, op := range []string{"+=", "-=", "*=", "/=", "%="} {
+		code := "r = x;\nr " + op + " 10.0;\ng = 0.0; b = 0.0;"
+		err := validateAnarchy(code)
+		if err == nil || !strings.Contains(err.Error(), "compound assignment") {
+			t.Errorf("operator %q should be rejected with compound-assignment message, got: %v", op, err)
+		}
+	}
+}
+
+func TestCheckForbiddenTokens_AllowsSimpleAssignment(t *testing.T) {
+	code := "r = x;\nr = r + 10.0;\ng = 0.0; b = 0.0;"
+	if err := validateAnarchy(code); err != nil {
+		t.Errorf("simple assignment should pass, got: %v", err)
+	}
+}

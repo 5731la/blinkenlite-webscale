@@ -168,6 +168,7 @@ COMMON MISTAKES TO AVOID (these cause parse or runtime errors):
 - NEVER declare types (int, float, str, bool). Everything is an untyped f32 float.
 - NEVER nest function definitions inside other functions. Functions must be at top level BEFORE the main code block.
 - NEVER call floor(), min(), max(), pow(), round(), ceil(), fract(), clamp() — NONE OF THESE EXIST. Use the PRE-BAKED HELPERS listed above (flr, mx, mn, pw).
+- NEVER use compound assignment operators (+=, -=, *=, /=, %=). Anarchy only has simple '='. Write 'v = v + expr;' instead of 'v += expr;'.
 - NEVER use 'y' as a variable or coordinate. The physical hardware is a single linear strip — 'y' is NOT registered at runtime and will cause an immediate ReferenceError. Use only 'x' for position along the strip.
 - Keep expressions flat and simple. If you find yourself writing deeply nested parentheses (>3 levels), refactor into named intermediates or helper functions instead.
 - NEVER produce static/uniform color output unless explicitly asked for "static", "solid", or "constant". Even subtle effects need visible variation driven by time AND x.

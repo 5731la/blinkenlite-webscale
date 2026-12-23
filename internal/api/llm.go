@@ -425,6 +425,15 @@ func checkMissingFunctions(src string) error {
 //     (crash/hang), not a LanguageError. Detect by scanning for calls to
 //     a function name inside its own body.
 func checkForbiddenTokens(src string) error {
+	// --- Compound assignment operators (+=, -=, *=, /=, %=) ---
+	// Anarchy only supports simple '='. Models frequently emit JS/C-style
+	// compound assignment which causes PestError parse failure.
+	for _, op := range []string{"+=", "-=", "*=", "/=", "%="} {
+		if strings.Contains(src, op) {
+			return fmt.Errorf("anarchy has NO compound assignment operators (%s). Use explicit form instead: 'v = v + expr;' not 'v += expr;'. This applies to all arithmetic compounds (+-*/%%).", op)
+		}
+	}
+
 	// --- Ternary operator ---
 	if strings.Contains(src, "?") {
 		return errors.New("anarchy has NO ternary operator (? :). Replace 'cond ? a : b' with an explicit if/else block: if (cond) { v = a; } else { v = b; }")
