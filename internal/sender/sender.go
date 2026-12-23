@@ -408,6 +408,32 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		return nil, fmt.Errorf("sender: start cli: %w", err)
 	}
 
+	// Drain pipes proactively so the subprocess never blocks on stdout/stderr
+	// writes when no HTTP handler is reading them. Without this, cmd.Wait()
+	// hangs indefinitely once the 64KB pipe buffer fills, even if the device
+	// disconnects or the CLI exits cleanly. Lines() can still attach later and
+	// read from s.rp/s.ep (the non-blocking send in Lines() handles contention).
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := stdoutR.Read(buf)
+			if n > 0 { /* discard */ }
+			if err != nil {
+				break
+			}
+		}
+	}()
+	go func() {
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := stderrR.Read(buf)
+			if n > 0 { /* discard */ }
+			if err != nil {
+				break
+			}
+		}
+	}()
+
 	go func() {
 		for {
 			err := cmd.Wait()
