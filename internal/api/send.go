@@ -44,6 +44,7 @@ func (s *Server) registerSendRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sends", s.handleListSends)
 	mux.HandleFunc("DELETE /api/sends/{id}", s.handleStopSend)
 	mux.HandleFunc("GET /api/send/{id}/stream", s.handleStreamSend)
+	mux.HandleFunc("POST /api/compose-preview", s.handleComposePreview)
 }
 
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
@@ -210,4 +211,37 @@ func (s *Server) handleStreamSend(w http.ResponseWriter, r *http.Request) {
 			emit(sendEvent{Event: "frame", Tms: time.Since(start).Milliseconds()})
 		}
 	}
+}
+
+type composePreviewRequest struct {
+	Code      string  `json:"code"`
+	Mode      string  `json:"mode"`
+	GridWidth int     `json:"grid_width"`
+	Speed     float64 `json:"speed"`
+}
+
+type composePreviewResponse struct {
+	ComposedCode string `json:"composed_code"`
+}
+
+func (s *Server) handleComposePreview(w http.ResponseWriter, r *http.Request) {
+	var req composePreviewRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, apiError("invalid JSON body"))
+		return
+	}
+	mode := sender.Mode(req.Mode)
+	if mode == "" {
+		mode = sender.ModeRepeat
+	}
+	gw := req.GridWidth
+	if gw <= 0 {
+		gw = 56
+	}
+	speed := req.Speed
+	if speed <= 0 {
+		speed = 1.0
+	}
+	composed := sender.ComposeProgram(req.Code, mode, gw, speed)
+	writeJSON(w, http.StatusOK, composePreviewResponse{ComposedCode: composed})
 }

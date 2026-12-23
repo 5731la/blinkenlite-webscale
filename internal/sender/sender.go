@@ -320,7 +320,7 @@ func (m *Manager) Start(req Request) (*Send, error) {
 	}
 	speed := req.Speed
 	if speed <= 0 {
-		speed = 8.0
+		speed = 2.0
 	}
 	addr := req.DeviceAddr
 	if addr == "" {

@@ -300,6 +300,7 @@ export function Builder() {
   const [altchaConfigReady, setAltchaConfigReady] = useState(false);
   const altchaPayloadRef = useRef<string | null>(null); // Populated by <altcha-widget> verified event
   const [altchaWidgetKey, setAltchaWidgetKey] = useState(0); // Incremented to force React remount for fresh challenge
+  const [composePreviewCode, setComposePreviewCode] = useState<string | null>(null);
   useEffect(() => {
     fetch("/api/config").then(r => r.json()).then(cfg => {
       if (cfg.altchaEnabled) setAltchaConfigReady(true);
@@ -342,6 +343,21 @@ export function Builder() {
     }
     setParseError(null);
   }, [mode, speedMult, stripLen, shimmyFreq, colorCorrected, aiGenerated]);
+
+  // Fetch composed preview from server (single source of truth for device output).
+  useEffect(() => {
+    if (!generatedCode) { setComposePreviewCode(null); return; }
+    let cancelled = false;
+    fetch("/api/compose-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: generatedCode, mode, grid_width: stripLen, speed: speedMult }),
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (!cancelled && d?.composed_code) setComposePreviewCode(d.composed_code); })
+      .catch(() => { if (!cancelled) setComposePreviewCode(null); });
+    return () => { cancelled = true; };
+  }, [generatedCode, mode, stripLen, speedMult]);
 
   // Canvas context init — single-row 1D strip
   useEffect(() => {
@@ -493,7 +509,7 @@ export function Builder() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: generatedCode,
-          mode: "composed",
+          mode: mode,
           speed: speedMult,
         }),
       });
@@ -800,11 +816,14 @@ export function Builder() {
           {parseError && <pre className="errorBanner">{parseError}</pre>}
         </div>
 
-        {/* Generated code — editable so user can tweak before sending */}
-        <div className="compose-meta" style={{ padding: "0.5rem", background: "var(--surface)", borderRadius: "4px", fontSize: "0.75em", color: "var(--muted)" }}>
-          <strong>Active Compose Settings:</strong> mode={mode} | width={stripLen} | speed×{speedMult}{colorCorrected ? " | color-corrected" : ""}
-        </div>
+        {/* Composed output — exactly what device receives (server-side ComposeProgram) */}
         <details className="code-pane" open>
+          <summary>Device Output Preview ({mode} · width {stripLen} · speed ×{speedMult}{colorCorrected ? " · color-corrected" : ""})</summary>
+          <pre style={{ maxHeight: "12em", overflow: "auto", background: "var(--surface)", padding: "0.5rem", fontSize: "0.75em", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+            {composePreviewCode || "—"}
+          </pre>
+        </details>
+        <details className="code-pane">
           <summary>Generated Anarchy Code (editable)</summary>
           <textarea
             value={generatedCode}
