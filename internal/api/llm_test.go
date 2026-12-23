@@ -431,3 +431,46 @@ func TestCheckForbiddenTokens_AllowsSimpleAssignment(t *testing.T) {
 		t.Errorf("simple assignment should pass, got: %v", err)
 	}
 }
+
+func TestInjectMissingHelpers_AddsSstepWithDeps(t *testing.T) {
+	code := "r = sstep(0.0, 1.0, x); g = 0.0; b = 0.0;"
+	got := injectMissingHelpers(code)
+	for _, want := range []string{"function sstep(", "function mx(", "function mn("} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing injected definition %q in output:\n%s", want, got)
+		}
+	}
+	// Definitions must come before statements.
+	sIdx := strings.Index(got, "r = sstep")
+	dIdx := strings.Index(got, "function sstep")
+	if dIdx < 0 || sIdx < 0 || dIdx > sIdx {
+		t.Error("injected definitions should appear before statements")
+	}
+}
+
+func TestInjectMissingHelpers_SkipsAlreadyDefined(t *testing.T) {
+	code := "function mx(a,b){return a;}\nr = mx(x, 1.0); g = 0.0; b = 0.0;"
+	got := injectMissingHelpers(code)
+	// Should NOT add another mx definition.
+	count := strings.Count(got, "function mx(")
+	if count != 1 {
+		t.Errorf("expected exactly 1 mx definition, got %d", count)
+	}
+}
+
+func TestInjectMissingHelpers_NoOpWhenAllDefined(t *testing.T) {
+	code := "function flr(v){return v;}\nr = flr(x); g = 0.0; b = 0.0;"
+	got := injectMissingHelpers(code)
+	if got != code {
+		t.Errorf("code modified when all helpers already defined:\ninput=%q\ngot=%q", code, got)
+	}
+}
+
+func TestInjectMissingHelpers_ResolvesTransitiveDeps(t *testing.T) {
+	// rnd01 depends on rnd; injecting rnd01 must also inject rnd.
+	code := "r = rnd01(x); g = 0.0; b = 0.0;"
+	got := injectMissingHelpers(code)
+	if !strings.Contains(got, "function rnd01(") || !strings.Contains(got, "function rnd(") {
+		t.Errorf("transitive dep rnd not injected for rnd01:\n%s", got)
+	}
+}

@@ -187,6 +187,12 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 			result.Code = "I can only generate anarchy programs for LED strips. Please describe what you want your lights to do."
 			return result, attempts, nil
 		}
+		// Auto-inject missing helper definitions. The system prompt documents
+		// PRE-BAKED HELPERS that must be copied into output, but models frequently
+		// call them without defining them. This ensures generated code is complete
+		// regardless of model compliance. Handles transitive deps (sstep→mx,mn).
+		result.Code = injectMissingHelpers(result.Code)
+
 		if verr := validateAnarchy(result.Code); verr == nil {
 			if len(result.Code) > llmMaxCodeBytes {
 				lastErr = fmt.Errorf("generated code exceeds %d bytes", llmMaxCodeBytes)
@@ -227,6 +233,100 @@ func truncateForFeedback(s string) string {
 		return s
 	}
 	return s[:max] + "\n... [truncated for brevity]"
+}
+
+// helperDefs maps each PRE-BAKED HELPER name to its canonical definition string.
+// These match exactly what the system prompt instructs the model to copy.
+// Transitive dependencies are resolved automatically (e.g., sstep needs mx+mn).
+var helperDefs = map[string]string{
+	"flr":   "function flr(v) { f = v % 1.0; return v - f; }",
+	"mx":    "function mx(a, b) { if (a > b) { return a; } return b; }",
+	"mn":    "function mn(a, b) { if (a < b) { return a; } return b; }",
+	"pw":    "function pw(a, b) { return a ** b; }",
+	"sstep": "function sstep(e0, e1, x) { t = mn(mx((x - e0) / (e1 - e0), 0.0), 1.0); return t * t * (3.0 - 2.0 * t); }",
+	"lerp":  "function lerp(a, b, t) { return a + (b - a) * t; }",
+	"wrap":  "function wrap(v, lo, hi) { return lo + (v - lo) % (hi - lo); }",
+	"rnd":   "function rnd(seed) { s = sin(seed * 127.1 + seed * seed * 0.013) * 43758.5453; return s % 1.0; }",
+	"lfsr":  "function lfsr(s) { s = ((s << 13) ^ s) >> 1; s = ((s << 7) ^ s) << 1; s = ((s << 7) ^ s) >> 1; return s % 1000 / 1000.0; }",
+	"rnd01": "function rnd01(seed) { v = rnd(seed); if (v < 0.0) { v = -v; } return v; }",
+}
+
+// helperDeps lists transitive dependencies for each helper. When we inject a
+// helper, all its deps must also be injected (if not already defined in code).
+var helperDeps = map[string][]string{
+	"sstep": {"mx", "mn"},
+	"rnd01": {"rnd"},
+}
+
+// injectMissingHelpers scans generated code for calls to known helpers that
+// lack matching function definitions, and prepends the missing definitions
+// (including transitive deps) at the top. Skips injection if the model already
+// defined the same name. Handles ordering: all injected defs go before any
+// existing statements per anarchy grammar requirements.
+func injectMissingHelpers(code string) string {
+	// Find which helpers are called but not defined.
+	var needed []string
+	for name := range helperDefs {
+		if !hasFunctionDef(code, name) && hasCallTo(code, name) {
+			needed = append(needed, name)
+		}
+	}
+	if len(needed) == 0 {
+		return code
+	}
+
+	// Resolve transitive deps, avoiding duplicates.
+	injected := make(map[string]bool)
+	for _, name := range needed {
+		addHelperWithDeps(name, &needed, injected)
+	}
+
+	// Build definition block.
+	var defs strings.Builder
+	for name := range injected {
+		defs.WriteString(helperDefs[name])
+		defs.WriteString("\n")
+	}
+
+	// Prepend definitions (grammar requires all functions before statements).
+	return defs.String() + "\n" + code
+}
+
+// addHelperWithDeps recursively adds a helper and its transitive deps to the
+// needed list and injected set, avoiding cycles and duplicates.
+func addHelperWithDeps(name string, needed *[]string, injected map[string]bool) {
+	if injected[name] {
+		return
+	}
+	injected[name] = true
+	*needed = append(*needed, name)
+	for _, dep := range helperDeps[name] {
+		addHelperWithDeps(dep, needed, injected)
+	}
+}
+
+// hasFunctionDef returns true if src contains 'function NAME(' as a definition.
+func hasFunctionDef(src, name string) bool {
+	return strings.Contains(src, "function "+name+"(")
+}
+
+// hasCallTo returns true if src contains NAME( as a call site (not part of
+// a longer identifier like 'mylerp(').
+func hasCallTo(src, name string) bool {
+	search := name + "("
+	start := 0
+	for {
+		idx := strings.Index(src[start:], search)
+		if idx < 0 {
+			return false
+		}
+		absIdx := start + idx
+		// Must not be preceded by an identifier character.
+		if absIdx == 0 || !isAnarchyIdentChar(src[absIdx-1]) {
+			return true
+		}
+		start = absIdx + 1
+	}
 }
 
 // isRefusalResponse detects the model's security-boundary refusal output.
