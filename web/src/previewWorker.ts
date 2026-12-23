@@ -196,7 +196,7 @@ function parse(code: string): ParseResult {
     sendMessage({ type: "parseError", error: null });
     return { parseError: null, parsed: false };
   }
-  sendMessage({ type: "parseError", error: null });
+  // Success announces itself via "parsed" below; no parseError needed.
   sendMessage({ type: "parsed", code });
   return { parseError: null, parsed: true };
 }
