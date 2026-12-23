@@ -56,6 +56,19 @@ function stripComposePrologue(composed: string): string {
   let idx = 0;
   // Skip only compose-prologue comments (the generator's header), not arbitrary user comments
   while (idx < lines.length && /^\/\/\s*(Composed by|mode:)/.test(lines[idx].trim())) idx++;
+  // Hoisted function definitions come BEFORE the prologue; skip them too so we
+  // return just the user pattern body without double-composing on resubmit.
+  while (idx < lines.length) {
+    const trimmed = lines[idx].trim();
+    if (trimmed.startsWith("function ")) {
+      // Multi-line function def: consume until brace-balanced or next non-func line
+      idx++;
+      while (idx < lines.length && !lines[idx].includes("}")) idx++;
+      if (idx < lines.length) idx++; // skip closing }
+      continue;
+    }
+    break;
+  }
   // Skip known transform assignments (each ends with ;)
   const transformPrefixes = ["ROW", "COL", "TIME", "OFF", "SHIM_RAW", "SHIM", "x =", "y ="];
   while (idx < lines.length) {
