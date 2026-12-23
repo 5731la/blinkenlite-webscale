@@ -93,6 +93,7 @@ type Send struct {
 	errW       *io.PipeWriter
 	mu         sync.Mutex
 	err        error
+	stopped    bool      // true when user called Stop(); distinguishes from device failure
 	stopOnce   sync.Once
 }
 
@@ -133,6 +134,9 @@ func (s *Send) Err() error {
 // Stop terminates the subprocess and removes its temp file. Idempotent.
 func (s *Send) Stop() {
 	s.stopOnce.Do(func() {
+		s.mu.Lock()
+		s.stopped = true
+		s.mu.Unlock()
 		if s.cmd != nil && s.cmd.Process != nil {
 			// Negative PID == process group; we start children in their own
 			// group so this never touches unrelated processes.
@@ -402,17 +406,63 @@ func (m *Manager) Start(req Request) (*Send, error) {
 		m.mu.Unlock()
 		return nil, fmt.Errorf("sender: start cli: %w", err)
 	}
+
 	go func() {
-		err := cmd.Wait()
+		for {
+			err := cmd.Wait()
+
+			// Check if user explicitly stopped this send.
+			s.mu.Lock()
+			stopped := s.stopped
+			s.mu.Unlock()
+			if stopped {
+				break
+			}
+
+			// Device unreachable or CLI error: log it and retry after delay.
+			if err != nil {
+				fmt.Fprintf(stdoutW, "[retry] device unavailable (%v); retrying in 5s...\n", err)
+				time.Sleep(5 * time.Second)
+
+				// Re-spawn with fresh context and pipes.
+				ctx, cancel = context.WithCancel(context.Background())
+				cmd = exec.CommandContext(ctx, m.cliPath, "send", addr, "single", fileName)
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				cmd.Cancel = func() error {
+					return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+				}
+				cmd.WaitDelay = 5 * time.Second
+				stdoutR2, stdoutW2 := io.Pipe()
+				stderrR2, stderrW2 := io.Pipe()
+				cmd.Stdout = stdoutW2
+				cmd.Stderr = stderrW2
+				s.mu.Lock()
+				s.cmd = cmd
+				s.cancel = cancel
+				s.rp = stdoutR2
+				s.ep = stderrR2
+				s.outW = stdoutW2
+				s.errW = stderrW2
+				s.mu.Unlock()
+				// Update closure captures so next Wait iteration uses new pipes.
+				stdoutW = stdoutW2
+				if err := cmd.Start(); err != nil {
+					fmt.Fprintf(stdoutW2, "[retry] failed to restart CLI (%v); retrying in 5s...\n", err)
+					time.Sleep(5 * time.Second)
+					continue
+				}
+			} else {
+				// Success: process exited cleanly. Done.
+				break
+			}
+		}
+
 		s.mu.Lock()
-		s.err = err
+		s.err = nil // clear any transient errors; final state is either success or user-stopped
 		s.mu.Unlock()
 		close(s.done)
-		// Close pipe write ends so Lines() readers see EOF; exec already
-		// dup'd its own fds, so this cannot affect the child.
 		_ = stdoutW.Close()
-		_ = stderrW.Close()
-		// Clean up the temp file once the stream ends.
+		_ = s.errW.Close()
 		_ = os.Remove(fileName)
 		m.mu.Lock()
 		delete(m.sends, s.ID)
