@@ -88,3 +88,56 @@ func TestComposerAgainstRealCore(t *testing.T) {
 		}
 	}
 }
+func TestComposeHoistsFunctionDefsBeforePrologue(t *testing.T) {
+	pattern := "// comment\nfunction flr(v) { f = v % 1.0; return v - f; }\n\nfunction mx(a, b) { if (a > b) { return a; } return b; }\nr = flr(mx(x, 1));\ng = 0.0;\nb = 0.0;\n"
+	for _, mode := range []Mode{ModeRepeat, ModeScrollLeft, ModeScrollRight, ModeShimmy} {
+		out := ComposeProgram(pattern, mode, 56, 1.0)
+		funcIdx := strings.Index(out, "function flr")
+		prologueIdx := strings.Index(out, "ROW  = (x / 56)")
+		bodyIdx := strings.Index(out, "r = flr(mx(x, 1));")
+		if funcIdx < 0 || prologueIdx < 0 || bodyIdx < 0 {
+			t.Fatalf("mode %s: missing sections in output:\n%s", mode, out)
+		}
+		if !(funcIdx < prologueIdx && prologueIdx < bodyIdx) {
+			t.Errorf("mode %s: expected func defs before prologue before body, got idx %d/%d/%d", mode, funcIdx, prologueIdx, bodyIdx)
+		}
+	}
+}
+
+func TestSplitLeadingFunctions_NoDefs(t *testing.T) {
+	src := "r = x;\ng = y;\n"
+	f, r := splitLeadingFunctions(src)
+	if f != "" || r != src {
+		t.Errorf("no-defs case: got (%q, %q), want (\"\", %q)", f, r, src)
+	}
+}
+
+func TestSplitLeadingFunctions_CommentsAndBlanksPreservedInFuncBlock(t *testing.T) {
+	src := "// header comment\nfunction f() { return 1; }\n\n// between\nr = f();\n"
+	f, r := splitLeadingFunctions(src)
+	if !strings.Contains(f, "function f()") || !strings.Contains(f, "// between") {
+		t.Errorf("func block should include trailing comment: %q", f)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(r), "r = f();") {
+		t.Errorf("remainder should start at first statement: %q", r)
+	}
+}
+
+func TestSplitLeadingFunctions_MultilineBody(t *testing.T) {
+	src := "function f() {\n  if (x > 0) {\n    return 1;\n  }\n  return 0;\n}\nr = f();\n"
+	f, r := splitLeadingFunctions(src)
+	if !strings.Contains(f, "return 0;") || !strings.HasSuffix(strings.TrimSpace(f), "}") {
+		t.Errorf("multi-line body not captured whole: %q", f)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(r), "r = f();") {
+		t.Errorf("remainder wrong: %q", r)
+	}
+}
+
+func TestSplitLeadingFunctions_UnbalancedBracesRefusesSplit(t *testing.T) {
+	src := "function f() {\nif (x) {\n"
+	f, r := splitLeadingFunctions(src)
+	if f != "" || r != src {
+		t.Errorf("unbalanced braces should pass through unchanged, got (%q, %q)", f, r)
+	}
+}

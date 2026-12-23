@@ -18,6 +18,7 @@ import (
 
 	"github.com/5731la/blinkenlite-webscale/internal/db"
 	"github.com/5731la/blinkenlite-webscale/internal/llm"
+	"github.com/5731la/blinkenlite-webscale/internal/sender"
 )
 
 const (
@@ -199,10 +200,20 @@ func generateWithRetry(ctx context.Context, gen llm.Generator, prompt string, ma
 				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: lastErr.Error()})
 			} else if rtErr := runtimeTest(ctx, result.Code); rtErr != nil {
 				// Runtime error: feed back to model for retry.
-				lastErr = rtErr
+				lastErr = fmt.Errorf("raw code failed validation: %w", rtErr)
 				truncCount = 0
-				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: rtErr.Error()})
+				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: lastErr.Error()})
 				userMsg = fmt.Sprintf("%s\n\n[runtime error: %v]\nPrevious output:\n%s\n\nFix the runtime error and regenerate. Output ONLY the corrected anarchy program.", prompt, rtErr, result.Code)
+				continue
+			} else if compErr := composeTestAllModes(ctx, result.Code); compErr != nil {
+				// The COMPOSED artifact (what actually ships to device and wasm
+				// preview) must also be valid. Compose errors are almost always
+				// structural mistakes by the model (statements interleaved with
+				// function defs, undefined prologue symbols), so feed them back.
+				lastErr = compErr
+				truncCount = 0
+				attempts = append(attempts, db.LLMFailureAttempt{Output: result.Code, ValidationError: compErr.Error()})
+				userMsg = fmt.Sprintf("%s\n\n[your program fails after the composer wraps it in the standard animation prologue: %v]\nPrevious output:\n%s\n\nFix your program so it works when wrapped by a ROW/COL/TIME/OFF/SHIM prologue that reassigns x and y. All functions you define MUST appear before any statements. Output ONLY the corrected anarchy program.", prompt, compErr, result.Code)
 				continue
 			} else {
 				return result, attempts, nil
@@ -382,6 +393,23 @@ func runtimeTest(ctx context.Context, code string) error {
 			return fmt.Errorf("%s", msg)
 		}
 		return fmt.Errorf("%s", err.Error())
+	}
+	return nil
+}
+
+// composeTestAllModes validates the code under every non-composed mode the
+// composer can apply, using the same harness runtimeTest uses. This closes the
+// gap between "raw LLM output passes" and "the composed artifact shipped to
+// device + wasm preview parses": all four transform modes reassign x/y (some
+// via SHIM), so a program that breaks under any one of them would show a red
+// parse error in the browser despite the server having accepted it.
+func composeTestAllModes(ctx context.Context, code string) error {
+	modes := []sender.Mode{sender.ModeRepeat, sender.ModeScrollLeft, sender.ModeScrollRight, sender.ModeShimmy}
+	for _, m := range modes {
+		composed := sender.ComposeProgram(code, m, 56, 1.0)
+		if err := runtimeTest(ctx, composed); err != nil {
+			return fmt.Errorf("composed as %s failed: %w", m, err)
+		}
 	}
 	return nil
 }
