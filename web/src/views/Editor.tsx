@@ -48,6 +48,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   const [parseError, setParseError] = useState<WebError | null>(null);
   const [fps] = useState(0); // measured fps display only
 
+
   // Loop-mode controls (persisted per-slug in localStorage)
   const storageKey = slug ? `webscale:mode:${slug}` : "webscale:mode:_default";
 

@@ -509,7 +509,7 @@ export function Builder() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: generatedCode,
-          mode: mode,
+          mode: "composed",
           speed: speedMult,
         }),
       });
@@ -594,12 +594,26 @@ export function Builder() {
       if (result.error) {
         setAiError(result.error);
       } else if (result.code) {
-        setGeneratedCode(result.code);
+        // Fetch composed output (with // Composed by... headers + transforms)
+        // so users see and edit exactly what device will receive.
+        let displayCode = result.code;
+        try {
+          const previewResp = await fetch("/api/compose-preview", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ code: result.code, mode, grid_width: stripLen, speed: speedMult }),
+          });
+          if (previewResp.ok) {
+            const previewData = await previewResp.json();
+            if (previewData.composed_code) displayCode = previewData.composed_code;
+          }
+        } catch { /* fallback to raw code */ }
+        setGeneratedCode(displayCode);
         setLastGenContext({ prompt: aiPrompt, messages: result.messages || [], rawOutput: result.code });
         setAiGenerated(true);
         setFeedbackSent(null);
         setParseError(null);
-        renderPreview(result.code);
+        renderPreview(displayCode);
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Generation failed");
