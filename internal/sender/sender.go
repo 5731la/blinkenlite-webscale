@@ -424,6 +424,20 @@ func (m *Manager) Start(req Request) (*Send, error) {
 				fmt.Fprintf(stdoutW, "[retry] device unavailable (%v); retrying in 5s...\n", err)
 				time.Sleep(5 * time.Second)
 
+				// Re-check if we were stopped while sleeping (new Start() replaced us).
+				s.mu.Lock()
+				stopped = s.stopped
+				s.mu.Unlock()
+				if stopped {
+					break
+				}
+
+				// Verify the animation file still exists (Stop() may have removed it).
+				if _, statErr := os.Stat(fileName); statErr != nil {
+					// File gone: user or system cleaned up. Stop retrying.
+					break
+				}
+
 				// Re-spawn with fresh context and pipes.
 				ctx, cancel = context.WithCancel(context.Background())
 				cmd = exec.CommandContext(ctx, m.cliPath, "send", addr, "single", fileName)
