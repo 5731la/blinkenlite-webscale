@@ -95,16 +95,6 @@ func (s *Server) handleLLMGenerate(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-
-	// Log intermediate failures (truncations, validation errors) even on success.
-	// These are valuable for understanding why certain prompts produce complex output.
-	if s.store != nil && len(attempts) > 0 {
-		storeErr := db.StoreLLMFailure(r.Context(), s.store.Pool(), prompt, attempts, "succeeded after retries")
-		if storeErr != nil {
-			s.log.Error("failed to store partial llm failure", "err", storeErr)
-		}
-	}
-
 	// Record successful generation with full context for future recall / feedback analysis.
 	if s.store != nil {
 		histErr := db.RecordBuilderHistory(r.Context(), s.store.Pool(), db.BuilderHistoryEntry{

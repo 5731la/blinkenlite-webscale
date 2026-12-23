@@ -294,6 +294,7 @@ export function Builder() {
   const [sendStatus, setSendStatus] = useState("");
   const [parseError, setParseError] = useState<string | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
+  const lastDrawnFrameRef = useRef(0);
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -421,9 +422,12 @@ export function Builder() {
 
 
   // Send init to worker so it loads the wasm module. Must happen before any parse messages.
+  // Also suppress any leftover program from a previous view (e.g. Editor's rainbow):
+  // without this, stale draw frames paint over our canvas until we parse our own code.
   useEffect(() => {
-    console.log("[Builder] Sending init to worker");
     worker.postMessage({ type: "init", wasmUrl: `${window.location.origin}/wasm/anarchy_web.js` });
+    worker.postMessage({ type: "renderControl", running: false } as PageToWorkerMessage);
+    redrawCanvas();
   }, []);
 
   // Worker message pump
@@ -434,6 +438,12 @@ export function Builder() {
         case "draw": {
           const ctx = ctxRef.current;
           if (!ctx) break;
+          // Reject frames that don't belong to this view's program: dimension
+          // mismatch means the worker is rendering for another grid, and a
+          // non-increasing frame_count means a stale program left over from a
+          // previous view (its loop was never stopped when we navigated here).
+          if (msg.width !== stripLen || msg.frame_count <= lastDrawnFrameRef.current) break;
+          lastDrawnFrameRef.current = msg.frame_count;
           const totalPixels = msg.width * msg.height;
           const outImg = ctx.createImageData(stripLen, 24);
           const src = new Uint8ClampedArray(msg.data);
@@ -453,9 +463,18 @@ export function Builder() {
           ctx.putImageData(outImg, 0, 0);
           break;
         }
-        case "parsed":
+        case "parsed": {
           setParseError(null);
+          // The worker keeps the OLD program's frame loop alive across a parse
+          // (it only auto-starts a loop when none is running), so without this
+          // the previous animation keeps painting over the fresh one. Stop it,
+          // then restart for the just-parsed program — unless the user paused.
+          worker.postMessage({ type: "renderControl", running: false } as PageToWorkerMessage);
+          if (!paused) {
+            worker.postMessage({ type: "renderControl", running: true } as PageToWorkerMessage);
+          }
           break;
+        }
         case "runtimeError": {
           const err = msg.error;
           const errMsg = formatWebError(err, "wasm execution error");
@@ -478,6 +497,12 @@ export function Builder() {
     };
     worker.addEventListener("message", onMsg);
     return () => worker.removeEventListener("message", onMsg);
+  }, [stripLen]);
+
+  // Stop any running program when leaving the Builder so a subsequent view
+  // doesn't inherit our animation loop (and vice versa: our mount above stops it).
+  useEffect(() => () => {
+    worker.postMessage({ type: "renderControl", running: false } as PageToWorkerMessage);
   }, []);
 
   const renderPreview = useCallback((codeOverride?: string) => {
@@ -665,11 +690,15 @@ export function Builder() {
     <div className="app">
       <nav className="toolbar">
         <button onClick={() => navigate("/")}>← Gallery</button>
-        <button onClick={() => { setPaused(p => !p); }} title={paused ? "Resume preview" : "Pause preview"}>
+        <button onClick={() => { setPaused(p => !p); }} title={paused ? "Resume preview" : "Pause the preview animation"} aria-label={paused ? "Resume preview" : "Pause preview"}>
           {paused ? "▶ Resume" : "⏸ Pause"}
         </button>
-        <button onClick={() => { setPaused(false); renderPreview(); }}>Re-Preview</button>
-        <button onClick={onSend}>Send to Device</button>
+        <button onClick={() => { setPaused(false); renderPreview(); }} title="Re-run the current code from scratch. Needed after editing the generated code — previews don't auto-update while you type." aria-label="Re-preview">
+          Re-Preview
+        </button>
+        <button onClick={onSend} title="Push the current animation to the physical LED device. Replaces any stream already playing." aria-label="Send to device">
+          Send to Device
+        </button>
         <span className="status">{sendStatus}</span>
       </nav>
 
@@ -701,16 +730,15 @@ export function Builder() {
 
           <fieldset>
             <legend>Animation Mode</legend>
-            <select value={mode} onChange={e => setMode(e.target.value as AnimationMode)}>
-              <option value="static">Static (painted only)</option>
-              <option value="scroll_left">Scroll Left</option>
-              <option value="scroll_right">Scroll Right</option>
-              <option value="shimmer">Shimmer (back & forth)</option>
-              <option value="pulse">Pulse (per-LED envelope)</option>
-              <option value="sparkle">Sparkle (golden-angle twinkle)</option>
+            <select value={mode} onChange={e => setMode(e.target.value as AnimationMode)} title="How the painted colors move along the strip">
+              <option value="static">Static (no motion; painted colors only)</option>
+              <option value="scroll_left">Scroll Left (pattern travels leftward, wrapping)</option>
+              <option value="scroll_right">Scroll Right (pattern travels rightward, wrapping)</option>
+              <option value="shimmer">Shimmer (triangle-wave back &amp; forth sweep)</option>
+              <option value="pulse">Pulse (per-LED brightness envelope with unique phase)</option>
+              <option value="sparkle">Sparkle (golden-angle per-channel twinkle, never repeats)</option>
             </select>
           </fieldset>
-
 
           {mode === "shimmer" && (
             <fieldset>
@@ -800,12 +828,12 @@ export function Builder() {
           </fieldset>
           <fieldset>
             <legend>Actions</legend>
-            <button onClick={clearAll}>Clear All</button>
-            <button onClick={fillAll}>Fill Solid</button>
+            <button onClick={clearAll} title="Reset every LED to black">Clear All</button>
+            <button onClick={fillAll} title="Fill the entire strip with the current brush color">Fill Solid</button>
             <div style={{ marginTop: "0.5rem" }}>
               <label>Divide into segments:</label>
               {[2, 4, 8, 16].map(n => (
-                <button key={n} onClick={() => segmentFill(n)} style={{ margin: "0.2rem" }}>
+                <button key={n} onClick={() => segmentFill(n)} title={`Divide strip into ${n} equal segments with a gradient fill in each`} style={{ margin: "0.2rem" }}>
                   {n}
                 </button>
               ))}
@@ -825,7 +853,7 @@ export function Builder() {
             onMouseLeave={() => setIsDrawing(false)}
           />
           <p className="caption">
-            Paint on the strip below
+            Click or drag on this strip to paint individual LEDs with the brush color
           </p>
           {parseError && <pre className="errorBanner">{parseError}</pre>}
         </div>

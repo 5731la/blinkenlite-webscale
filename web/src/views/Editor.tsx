@@ -54,8 +54,8 @@ const MODE_OPTIONS: { value: LoopMode; label: string }[] = [
 function stripComposePrologue(composed: string): string {
   const lines = composed.split("\n");
   let idx = 0;
-  // Skip leading comments
-  while (idx < lines.length && lines[idx].trim().startsWith("//")) idx++;
+  // Skip only compose-prologue comments (the generator's header), not arbitrary user comments
+  while (idx < lines.length && /^\/\/\s*(Composed by|mode:)/.test(lines[idx].trim())) idx++;
   // Skip known transform assignments (each ends with ;)
   const transformPrefixes = ["ROW", "COL", "TIME", "OFF", "SHIM_RAW", "SHIM", "x =", "y ="];
   while (idx < lines.length) {
@@ -79,7 +79,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   const [presetName, setPresetName] = useState<string | null>(null);
   const [runtimeError, setRuntimeError] = useState<WebError | null>(null);
   const [parseError, setParseError] = useState<WebError | null>(null);
-  const [fps] = useState(0); // measured fps display only
+  const [fps, setFps] = useState(0); // measured fps display only (updated by worker draw pump)
 
 
   // Loop-mode controls (persisted per-slug in localStorage)
@@ -124,16 +124,23 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
   // Load preset by slug when routed from the gallery. Stop any active send
   // from a previous preset before switching (device plays one stream at a time).
   useEffect(() => {
-    // Abort previous send if one was started for a different slug.
+    if (!slug) return;
+    // Stop any device send started from a previous preset before switching
+    // (device plays one stream at a time). Guarded so merely opening the
+    // editor without a slug doesn't kill unrelated sends.
+    let cancelled = false;
     fetch("/api/sends", { method: "GET" })
       .then((r) => r.json())
       .then((sends: Array<{ id: string }>) => {
-        if (Array.isArray(sends) && sends.length > 0) {
-          Promise.all(sends.map((s) => fetch(`/api/sends/${s.id}`, { method: "DELETE" })));
-        }
+        if (cancelled || !Array.isArray(sends) || sends.length === 0) return;
+        Promise.all(sends.map((s) => fetch(`/api/sends/${s.id}`, { method: "DELETE" })));
       })
       .catch(() => {}); // best-effort; server auto-stops on new send anyway
+    return () => { cancelled = true; };
+  }, [slug]);
 
+  // Load preset by slug when routed from the gallery.
+  useEffect(() => {
     if (!slug) return;
     let cancelled = false;
     getPreset(slug)
@@ -206,6 +213,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       .then(d => {
         if (!cancelled && d?.composed_code) {
           setCode(d.composed_code);
+          setComposeSettled(c => c + 1);
         }
       })
       .catch(() => { /* keep current code on failure */ });
@@ -225,6 +233,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     let rafId: number | null = null;
     let pendingFrame: { data: ArrayBuffer; width: number; height: number; frame_count: number } | null = null;
     let lastDrawnCount = -1;
+    let lastFrameTime = performance.now();
 
     // Tile count: how many copies of the base W×H grid to stack vertically.
     // Shows users how their pattern repeats across multiple sections of the
@@ -238,6 +247,10 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       if (!msg || !canvasContextRef.current) return;
       if (msg.frame_count <= lastDrawnCount) return;
       lastDrawnCount = msg.frame_count;
+      const now = performance.now();
+      const dt = now - lastFrameTime;
+      lastFrameTime = now;
+      if (dt > 0) setFps(f => f * 0.9 + (1000 / dt) * 0.1);
       const ctx = canvasContextRef.current;
       const imgData = new ImageData(new Uint8ClampedArray(msg.data), msg.width, msg.height);
       for (let t = 0; t < TILE_ROWS; t++) {
@@ -291,11 +304,20 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     [code, mode, gridWidth, speed],
   );
 
-  // Initial parse kicks off preview.
+  // Explicit render trigger: re-parse whenever a preset finishes loading OR
+  // the user toggles mode/speed/grid. Without this, preset auto-render relied
+  // incidentally on localStorage restore changing one of those three values —
+  // reopening a preset whose saved settings already matched left the canvas
+  // showing the previous program. Navigation races are covered by the per-slug
+  // cancellation in the preset-load effect above: a stale response can never
+  // bump the settled counter or trigger a parse for the wrong slug.
+  const [composeSettled, setComposeSettled] = useState(0);
   useEffect(() => {
-    sendMessage({ type: "parse", code: composedCode() });
+    if (composeSettled > 0) {
+      sendMessage({ type: "parse", code: composedCode() });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [composeSettled]);
 
 
   // Re-parse when user clicks Run or changes mode/speed/grid.
@@ -395,8 +417,10 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
     <div className="app">
       <div className="toolbar">
         <button onClick={() => navigate("/")}>← Gallery</button>
-        <button onClick={onRun}>Run</button>
-        <button onClick={onSend} disabled={!!sendStatus}>
+        <button onClick={onRun} title="Re-parse and restart the preview from the beginning" aria-label="Run">
+          Run
+        </button>
+        <button onClick={onSend} disabled={!!sendStatus} title="Push this animation to the physical LED device. Replaces any stream already playing." aria-label="Send to device">
           Send to Device
         </button>
         {presetName && <span className="status-pill">{presetName}</span>}
@@ -407,7 +431,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         {/* Loop-mode selector */}
         <label className="control-label">
           Mode
-          <select value={mode} onChange={(e) => setMode(e.target.value as LoopMode)}>
+          <select value={mode} onChange={(e) => setMode(e.target.value as LoopMode)} title="How the pattern wraps along the strip when it reaches the end">
             {MODE_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -427,6 +451,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
             step={1}
             value={speed}
             onChange={(e) => setSpeed(Number(e.target.value))}
+            title="Animation speed in frames-per-second units; higher = faster motion AND faster refresh"
             style={{ width: 80 }}
           />
           <input
@@ -439,6 +464,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
               const n = Number(e.target.value);
               if (!isNaN(n) && n >= 1 && n <= 100) setSpeed(n);
             }}
+            title="Numeric speed override (1–100)"
             style={{ width: 50 }}
           />
         </label>
@@ -455,6 +481,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
               const n = Number(e.target.value);
               if (!isNaN(n) && n >= 1 && n <= 1024) setGridWidth(n);
             }}
+            title="Preview column width; lower = wider LEDs per column, higher = finer detail"
             style={{ width: 60 }}
           />
         </label>

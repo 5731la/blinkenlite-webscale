@@ -14,10 +14,6 @@ export type PageToWorkerMessage =
       type: "renderControl";
       running: boolean;
       frame_count?: number;
-    }
-  | {
-      type: "setFps";
-      fps: number;
     };
 
 // Outcome of a wasm parse(): error set on parser failure, null on success;

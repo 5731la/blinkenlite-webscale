@@ -8,17 +8,23 @@ ARG BLINKENLITE_SHA=7101bfdc8b40eee10139b32db7366f0e81f11d9d
 ARG ANARCHY_REPO=https://github.com/Mstrodl/anarchy.git
 ARG BLINKENLITE_REPO=https://github.com/mstrodl/blinkenlite.git
 
-# Stage 1: WASM package (anarchy_core needs nightly; pinned inside image for reproducibility)
-FROM docker.io/library/rust:bookworm AS wasm
+# Stage 1: WASM package + composer-harness (both depend on anarchy_core, share clone)
+FROM docker.io/library/rust:bookworm AS anarchy-build
 ARG ANARCHY_SHA
 ARG ANARCHY_REPO
 RUN rustup default nightly && cargo install wasm-pack --locked
 RUN git clone --depth 1 "$ANARCHY_REPO" /src/anarchy \
     && cd /src/anarchy && git fetch --depth 1 origin "$ANARCHY_SHA" && git checkout "$ANARCHY_SHA"
+# Build wasm pkg
 WORKDIR /src/anarchy/anarchy_web
 RUN wasm-pack build --release --target web
+# Build composer-harness
+COPY test/harness/ /build/
+WORKDIR /build
+RUN cargo build --release \
+    && cp target/release/composer-harness /usr/local/bin/
 
-# Stage 2: blinkenlite-cli (also nightly-dependent via anarchy_core git dep)
+# Stage 2: blinkenlite-cli (separate repo, independent pin)
 FROM docker.io/library/rust:bookworm AS cli
 ARG BLINKENLITE_SHA
 ARG BLINKENLITE_REPO
@@ -29,18 +35,6 @@ WORKDIR /src/blinkenlite
 RUN cargo build --release -p blinkenlite-cli \
     && cp target/release/blinkenlite-cli /usr/local/bin/
 
-# Stage 2b: composer-harness for server-side runtime validation
-FROM docker.io/library/rust:bookworm AS harness
-ARG ANARCHY_SHA
-ARG ANARCHY_REPO
-RUN rustup default nightly
-RUN git clone --depth 1 "$ANARCHY_REPO" /src/anarchy \
-    && cd /src/anarchy && git fetch --depth 1 origin "$ANARCHY_SHA" && git checkout "$ANARCHY_SHA"
-COPY test/harness/ /build/
-WORKDIR /build
-RUN cargo build --release \
-    && cp target/release/composer-harness /usr/local/bin/
-
 # Stage 3: frontend build (Vite + React + TS)
 FROM docker.io/library/node:22-alpine AS fe
 WORKDIR /build
@@ -49,10 +43,11 @@ COPY web/src/ ./src/
 COPY web/public/ ./public/
 COPY web/index.html web/vite.config.ts web/tsconfig.json ./
 # Copy pre-built wasm pkg from stage 1 into public/ so Vite serves it at /wasm/
-COPY --from=wasm /src/anarchy/anarchy_web/pkg ./public/wasm
+COPY --from=anarchy-build /src/anarchy/anarchy_web/pkg ./public/wasm
 RUN npm install --no-audit --no-fund && npm run build
 
 FROM docker.io/golang:1.27-alpine AS gobuild
+ARG VERSION=dev
 WORKDIR /build
 COPY go.mod go.sum ./
 RUN go mod download
@@ -60,14 +55,14 @@ COPY . .
 # Rebuild frontend dist into internal/web/dist for embed
 COPY --from=fe /build/dist /app/web/dist
 RUN mkdir -p internal/web/dist && cp -r /app/web/dist/* internal/web/dist/
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/webscale ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X github.com/5731la/blinkenlite-webscale/internal/api.Version=${VERSION}" -o /bin/webscale ./cmd/server
 
 # Stage 5: minimal runtime (debian-slim for glibc compat with rust-compiled CLI)
 FROM docker.io/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates tzdata wget && rm -rf /var/lib/apt/lists/*
 COPY --from=gobuild /bin/webscale /bin/webscale
 COPY --from=cli /usr/local/bin/blinkenlite-cli /usr/local/bin/blinkenlite-cli
-COPY --from=harness /usr/local/bin/composer-harness /usr/local/bin/composer-harness
+COPY --from=anarchy-build /usr/local/bin/composer-harness /usr/local/bin/composer-harness
 ENV PORT=8080 DATA_DIR=/data
 EXPOSE 8080
 VOLUME /data

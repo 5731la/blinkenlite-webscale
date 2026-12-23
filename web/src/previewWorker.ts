@@ -150,10 +150,6 @@ let gridWidth = DEFAULT_GRID_WIDTH;
 let gridHeight = DEFAULT_HEIGHT;
 
 
-// How many frames have been executed since the last successful parse.
-export function getFrameCount(): number {
-  return frameCount;
-}
 
 function run() {
   if (timer !== null) return;
@@ -239,12 +235,6 @@ self.addEventListener("message", (event: MessageEvent<PageToWorkerMessage>) => {
       } else {
         stopLoop();
       }
-      break;
-    }
-    case "setFps": {
-      const fps = Math.max(1, Math.min(60, data.fps));
-      ticksPerFrame = Math.max(0.5, 30 / fps);
-      tickAccumulator = 0;
       break;
     }
   }

@@ -6,3 +6,4 @@ vendor-snapshots/anarchy/harness/target/
 *.test
 vendor-snapshots/
 test/harness/target/
+scripts/ai-export-*/

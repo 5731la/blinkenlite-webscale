@@ -145,6 +145,13 @@ input[type="number"] {
   max-width: 32rem;
 }
 
+.hint {
+  font-size: 0.8rem;
+  opacity: 0.65;
+  margin: 0.3em 0 0;
+  line-height: 1.35;
+}
+
 .gallery-grid {
   flex: 1;
   overflow-y: auto;

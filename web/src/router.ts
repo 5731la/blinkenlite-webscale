@@ -64,9 +64,3 @@ export function useRoute(): Route {
 
   return route;
 }
-
-// Encode code into the share-link fragment used by Copy Link (PLAN §5.2):
-// base64 in a #code= parameter so sharing needs no server round-trip.
-export function encodeCodeForURL(code: string): string {
-  return btoa(code);
-}

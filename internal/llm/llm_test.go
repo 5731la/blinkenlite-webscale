@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -114,5 +115,97 @@ func TestSystemPromptContainsLanguageContract(t *testing.T) {
 		if !strings.Contains(systemPrompt, ch) {
 			t.Errorf("system prompt missing %q assignment example", ch)
 		}
+	}
+}
+
+func TestOpenAICompatible_MarkdownFenceVariants(t *testing.T) {
+	cases := []struct{ name, raw, want string }{
+		{"anarchy-fence", "```anarchy\nr = x;\n```", "r = x;"},
+		{"plain-fence", "```\nr = x;\n```", "r = x;"},
+		{"leading-only-fence", "```anarchy\nr = x;", "r = x;"},
+		{"no-fences", "r = x;", "r = x;"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(chatResponse{
+					Choices: []struct {
+						Message      chatMessage `json:"message"`
+						FinishReason string      `json:"finish_reason"`
+					}{{Message: chatMessage{Role: "assistant", Content: tc.raw}, FinishReason: "stop"}},
+				})
+			}))
+			defer srv.Close()
+			g := NewOpenAICompatible(Options{Endpoint: srv.URL})
+			result, err := g.Generate(context.Background(), "test")
+			if err != nil {
+				t.Fatalf("Generate: %v", err)
+			}
+			if result.Code != tc.want {
+				t.Errorf("got %q, want %q", result.Code, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenAICompatible_TruncatedFinishesLength(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(chatResponse{
+			Choices: []struct {
+				Message      chatMessage `json:"message"`
+				FinishReason string      `json:"finish_reason"`
+			}{{Message: chatMessage{Role: "assistant", Content: "r = x;\ng ="}, FinishReason: "length"}},
+		})
+	}))
+	defer srv.Close()
+
+	g := NewOpenAICompatible(Options{Endpoint: srv.URL})
+	result, err := g.Generate(context.Background(), "long program")
+	if !errors.Is(err, ErrTruncated) {
+		t.Fatalf("expected ErrTruncated, got %v", err)
+	}
+	if result == nil || result.Code == "" {
+		t.Fatal("partial code should still be returned for feedback context")
+	}
+	if !strings.Contains(result.Code, "r = x;") {
+		t.Errorf("partial content lost: %q", result.Code)
+	}
+}
+
+func TestOpenAICompatible_ResponseSizeCap(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// Emit a JSON body larger than the 1 MiB cap; reader stops at cap
+		// so decode fails on truncated JSON → error, not hang.
+		big := strings.Repeat("x", 2<<20)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"` + big))
+	}))
+	defer srv.Close()
+
+	g := NewOpenAICompatible(Options{Endpoint: srv.URL})
+	_, err := g.Generate(context.Background(), "huge response")
+	if err == nil {
+		t.Error("expected decode error for over-cap response, got nil")
+	}
+}
+
+func TestOpenAICompatible_NoAuthHeaderWhenKeyEmpty(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		_ = json.NewEncoder(w).Encode(chatResponse{
+			Choices: []struct {
+				Message      chatMessage `json:"message"`
+				FinishReason string      `json:"finish_reason"`
+			}{{Message: chatMessage{Content: "r=1;"}, FinishReason: "stop"}},
+		})
+	}))
+	defer srv.Close()
+
+	g := NewOpenAICompatible(Options{Endpoint: srv.URL}) // no APIKey
+	if _, err := g.Generate(context.Background(), "hi"); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if gotAuth != "" {
+		t.Errorf("expected no Authorization header with empty key, got %q", gotAuth)
 	}
 }

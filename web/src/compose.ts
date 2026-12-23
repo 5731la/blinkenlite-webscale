@@ -2,6 +2,8 @@
 // KEEP IN SYNC: any change to the Go composer MUST be mirrored here and vice versa.
 // The contract test in internal/sender/compose_test.go verifies structural parity.
 
+import { DEFAULT_GRID_WIDTH, DEFAULT_SPEED } from "./workerTypes";
+
 export type LoopMode = "repeat" | "scroll_left" | "scroll_right" | "shimmy";
 
 export interface ComposeOptions {
@@ -9,9 +11,6 @@ export interface ComposeOptions {
   gridWidth?: number; // default 56
   speed?: number;     // LED-units/sec, default 8
 }
-
-const DEFAULT_GRID_WIDTH = 56;
-const DEFAULT_SPEED = 8;
 
 /**
  * Wrap a user pattern into a standalone anarchy program that drives the flat

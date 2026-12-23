@@ -2,10 +2,14 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"io/fs"
 	"log/slog"
+	"mime"
 	"net/http"
+	pathpkg "path"
+	"strings"
 	"time"
 
 	"github.com/5731la/blinkenlite-webscale/internal/altcha"
@@ -97,21 +101,28 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 // spaHandler serves static files, falling back to index.html for SPA routes.
+// Deliberately NOT built on http.FileServerFS: ServeFile issues a 301 to "./"
+// for any path ending in /index.html and cleans relative paths, which turns
+// deep links (/edit/<slug>) and SPA fallback into redirect loops. Serving the
+// bytes directly with ServeContent has no such path rewriting. Unknown paths
+// (including directories and invalid fs paths, which fs.ReadFile rejects)
+// fall through to index.html so client-side routing takes over.
 func spaHandler(fsys fs.FS) http.Handler {
-	fileServer := http.FileServerFS(fsys)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		if path == "/" {
-			path = "/index.html"
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil || name == "" {
+			data, err = fs.ReadFile(fsys, "index.html")
+			if err != nil {
+				http.Error(w, "frontend assets missing", http.StatusInternalServerError)
+				return
+			}
+			name = "index.html"
 		}
-		if _, err := fs.Stat(fsys, path[1:]); err != nil {
-			// not a real file → SPA route
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/index.html"
-			fileServer.ServeHTTP(w, r2)
-			return
+		if ct := mime.TypeByExtension(pathpkg.Ext(name)); ct != "" {
+			w.Header().Set("Content-Type", ct)
 		}
-		fileServer.ServeHTTP(w, r)
+		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 	})
 }
 

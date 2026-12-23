@@ -19,10 +19,12 @@ services:
     restart: unless-stopped
 
   web:
+    network_mode: host
     build:
       context: ..
       dockerfile: deploy/Containerfile
-    network_mode: host
+      args:
+        VERSION: ${VERSION:-dev}
     environment:
       DATABASE_URL: postgres://blinken:${POSTGRES_PASSWORD:-blinken}@localhost:5439/blinkenlite?sslmode=disable
       DEVICE_ADDR: ${DEVICE_ADDR:-}
