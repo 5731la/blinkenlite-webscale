@@ -107,19 +107,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       .then((preset: Preset) => {
         if (cancelled) return;
         setPresetName(preset.name);
-        // Fetch composed output so users see exactly what device receives
-        // (// Composed by... headers + ROW/COL/TIME transforms).
-        fetch("/api/compose-preview", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: preset.code, mode: preset.mode || "repeat", grid_width: 56, speed: 2 }),
-        })
-          .then(r => r.ok ? r.json() : null)
-          .then(d => {
-            if (cancelled) return;
-            setCode(d?.composed_code ?? preset.code);
-          })
-          .catch(() => { if (!cancelled) setCode(preset.code); });
+        setCode(preset.code);
         // Load persisted mode/grid for this preset
         const pk = `webscale:mode:${slug}`;
         const sm = localStorage.getItem(pk);
@@ -156,6 +144,31 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       window.removeEventListener("focus", onFocus);
     };
   }, []);
+
+  const [composePreviewCode, setComposePreviewCode] = useState<string | null>(null);
+
+  // Matches Builder.tsx pattern: raw code in Monaco stays editable, composed
+  // output shown separately via /api/compose-preview with current mode/speed/gridWidth.
+  useEffect(() => {
+    if (!code) return;
+    let cancelled = false;
+    fetch("/api/compose-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, mode, grid_width: gridWidth, speed }),
+    })
+      .then(r => r.ok ? r.json() : null)
+      .then(d => {
+        if (!cancelled && d?.composed_code) {
+          setComposePreviewCode(d.composed_code);
+        }
+      })
+      .catch(() => { if (!cancelled) setComposePreviewCode(null); });
+    return () => { cancelled = true; };
+  }, [code, mode, gridWidth, speed]);
+
+
+
 
   // Worker message pump with rAF coalescing (mirrors reference App.tsx: at
   // most one pending draw frame is queued; surplus frames overwrite it until
@@ -264,7 +277,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: code,
-          mode: "composed",
+          mode: mode,
           grid_width: gridWidth,
           speed: speed,
         }),
@@ -435,6 +448,14 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           </div>
         </div>
       </div>
+
+      {/* Composed output — exactly what device receives (server-side ComposeProgram) */}
+      <details className="code-pane" open>
+        <summary>Device Output Preview ({mode} · width {gridWidth} · speed ×{speed})</summary>
+        <pre style={{ maxHeight: "12em", overflow: "auto", background: "var(--surface)", padding: "0.5rem", fontSize: "0.75em", whiteSpace: "pre-wrap", wordBreak: "break-all" }}>
+          {composePreviewCode || "—"}
+        </pre>
+      </details>
     </div>
   );
 }
