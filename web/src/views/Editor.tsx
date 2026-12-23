@@ -107,7 +107,19 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
       .then((preset: Preset) => {
         if (cancelled) return;
         setPresetName(preset.name);
-        setCode(preset.code);
+        // Fetch composed output so users see exactly what device receives
+        // (// Composed by... headers + ROW/COL/TIME transforms).
+        fetch("/api/compose-preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: preset.code, mode: preset.mode || "repeat", grid_width: 56, speed: 2 }),
+        })
+          .then(r => r.ok ? r.json() : null)
+          .then(d => {
+            if (cancelled) return;
+            setCode(d?.composed_code ?? preset.code);
+          })
+          .catch(() => { if (!cancelled) setCode(preset.code); });
         // Load persisted mode/grid for this preset
         const pk = `webscale:mode:${slug}`;
         const sm = localStorage.getItem(pk);
@@ -252,7 +264,7 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           code: code,
-          mode: mode,
+          mode: "composed",
           grid_width: gridWidth,
           speed: speed,
         }),
