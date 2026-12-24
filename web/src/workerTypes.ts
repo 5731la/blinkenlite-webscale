@@ -50,11 +50,13 @@ export type WorkerToPageMessage =
     }
   | {
       type: "parseError";
-      error: WebError | null;
+      // Wasm can throw non-structured values (plain Errors, strings, etc.).
+      // The UI must handle all shapes without crashing.
+      error: WebError | Error | string | null;
     }
   | {
       type: "runtimeError";
-      error: WebError | null;
+      error: WebError | Error | string | null;
     };
 
 // The real device strip is 1032 LEDs in ONE line (PLAN §4.4). Preview renders

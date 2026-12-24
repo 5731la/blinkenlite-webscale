@@ -255,19 +255,47 @@ function hasAnyColor(leds: Uint8Array, len?: number): boolean {
   return false;
 }
 
-function formatWebError(err: WebError | null | undefined, fallback: string): string {
+type AnyError = WebError | Error | string | null;
+
+function formatWebError(err: AnyError, fallback: string): string {
   if (!err) return fallback;
+
+  // Extract location only if this looks like a structured WebError.
   let loc = "";
-  if (typeof err.location !== "string") {
-    if ("Pos" in err.location) {
-      const [line, col] = err.location.Pos;
-      loc = `Line ${line}, Col ${col}: `;
-    } else if ("Span" in err.location) {
-      const [[sl, sc], [el, ec]] = err.location.Span;
-      loc = sl === el ? `Line ${sl}, Cols ${sc}-${ec}: ` : `Lines ${sl}:${sc}-${el}:${ec}: `;
+  if (typeof err === "object" && err !== null && "location" in err) {
+    const webLoc = (err as Partial<WebError>).location;
+    if (webLoc && typeof webLoc === "object") {
+      if ("Pos" in webLoc) {
+        const pos = webLoc.Pos;
+        if (Array.isArray(pos) && pos.length >= 2) {
+          loc = `Line ${pos[0]}, Col ${pos[1]}: `;
+        }
+      } else if ("Span" in webLoc) {
+        const span = webLoc.Span;
+        if (Array.isArray(span) && span.length >= 2 && Array.isArray(span[0]) && Array.isArray(span[1])) {
+          loc = span[0][0] === span[1][0]
+            ? `Line ${span[0][0]}, Cols ${span[0][1]}-${span[1][1]}: `
+            : `Lines ${span[0][0]}:${span[0][1]}-${span[1][0]}:${span[1][1]}: `;
+        }
+      }
     }
   }
-  return `${loc}${err.message}`;
+
+  // Extract message safely from any shape.
+  let msg: string;
+  if (typeof err === "string") {
+    msg = err;
+  } else if (err instanceof Error) {
+    msg = err.message || String(err);
+  } else if (typeof err === "object" && err !== null && "message" in err) {
+    const m = (err as Record<string, unknown>).message;
+    msg = typeof m === "string" ? m : JSON.stringify(m)?.substring(0, 300) || String(m);
+  } else {
+    try { msg = JSON.stringify(err)?.substring(0, 300) || String(err); } catch { msg = String(err); }
+  }
+
+  console.error("[formatWebError]", { loc, msg, rawErr: err });
+  return `${loc}${msg}`;
 }
 
 export function Builder() {
@@ -434,6 +462,7 @@ export function Builder() {
   useEffect(() => {
     const onMsg = (ev: MessageEvent<WorkerToPageMessage>) => {
       const msg = ev.data;
+      console.log("[onMsg]", msg.type, msg);
       switch (msg.type) {
         case "draw": {
           const ctx = ctxRef.current;

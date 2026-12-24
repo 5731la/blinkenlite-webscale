@@ -283,16 +283,29 @@ export function Editor({ slug, initialCode }: { slug: string | null; initialCode
           };
           if (rafId === null) rafId = requestAnimationFrame(flush);
           break;
-        case "parseError":
-          setParseError(msg.error);
+        case "parseError": {
+          // Only store structured WebErrors for Monaco decoration; log others.
+          const err = msg.error;
+          if (err && typeof err === "object" && "location" in err) {
+            setParseError(err as WebError);
+          } else if (err) {
+            console.error("[Editor] non-structured parse error:", err);
+          }
           setRuntimeError(null);
           break;
-        case "runtimeError":
-          setRuntimeError(msg.error);
+        }
+        case "runtimeError": {
+          const err = msg.error;
+          if (err && typeof err === "object" && "location" in err) {
+            setRuntimeError(err as WebError);
+          } else if (err) {
+            console.error("[Editor] non-structured runtime error:", err);
+          }
           // Non-fatal: keep the last good frame on the canvas, but stop the
-          // loop so a crashing program doesn't spin forever. Run restarts it.
+          // loop so a crashing program doesn't spin forever. Run re-parses.
           sendMessage({ type: "renderControl", running: false });
           break;
+        }
         case "parsed":
           setParseError(null);
           setRuntimeError(null);

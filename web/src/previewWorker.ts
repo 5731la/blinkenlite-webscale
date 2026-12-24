@@ -188,13 +188,12 @@ function parse(code: string): ParseResult {
   try {
     anarchy.parse(code);
   } catch (err) {
+    console.error("[worker] wasm parse threw:", err);
     const error = err && typeof err === "object" ? (err as WebError) : null;
-    if (error?.error_type) {
-      sendMessage({ type: "parseError", error });
-      return { parseError: error, parsed: false };
-    }
-    sendMessage({ type: "parseError", error: null });
-    return { parseError: null, parsed: false };
+    // Always forward the error object so the UI shows what actually happened,
+    // even when wasm throws a plain JS Error without error_type/location fields.
+    sendMessage({ type: "parseError", error });
+    return { parseError: error, parsed: false };
   }
   // Success announces itself via "parsed" below; no parseError needed.
   sendMessage({ type: "parsed", code });
